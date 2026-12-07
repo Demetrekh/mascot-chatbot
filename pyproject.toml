@@ -1,0 +1,54 @@
+[project]
+name = "mascot-chatbot"
+version = "0.1.0"
+description = "MVP mascot talk agent: Audio -> STT -> LLM -> TTS -> Rive avatar (streaming)"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"   # Kokoro/torch don't reliably support 3.13 yet
+dependencies = [
+    # LLM orchestration
+    "langchain>=1.0",
+    "langgraph>=1.0",
+    "langchain-openrouter>=0.1",     # ChatOpenRouter
+    "langchain-openai>=1.0",         # fallback: ChatOpenAI(base_url="https://openrouter.ai/api/v1")
+    "openrouter>=0.1",               # official OpenRouter SDK (optional direct use)
+
+    # Vector store
+    "qdrant-client>=1.15",
+
+    # TTS
+    "kokoro>=0.9.4",
+    "misaki[en]>=0.9.4",
+    "soundfile>=0.12",
+    "numpy>=1.26",
+
+    # STT (local, cheap; swap for an API later if needed)
+    "faster-whisper>=1.1",
+
+    # Streaming API
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "websockets>=13.0",
+
+    # Config / typing
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "python-dotenv>=1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

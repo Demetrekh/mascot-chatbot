@@ -1,0 +1,48 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.python-version
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Models & generated audio (large / reproducible)
+models/
+*.pt
+*.pth
+*.onnx
+*.bin
+*.safetensors
+*.wav
+*.mp3
+!assets/**/*.wav
+
+# Local Qdrant storage
+qdrant_storage/
+qdrant_data/
+
+# Frontend
+node_modules/
+frontend/dist/
+.vite/
+*.log
