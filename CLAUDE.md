@@ -5,7 +5,9 @@ Real-time talking mascot. Goal of this MVP: validate the pipeline and **voice �
 ## Architecture
 Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) → browser → Rive avatar
 
-- **Backend (Python, `app/`)**: FastAPI + WebSocket. Streams TTS audio chunks + emotion tags to the client.
+- **Backend (Python, `app/`)**: FastAPI. Single WebSocket `/talk` (`app/routers/talk.py`, protocol in its docstring):
+  client sends utterance audio + control JSON; server streams transcript, emotion, TTS audio (per sentence), turn_end.
+- **VAD**: Silero in the browser (`@ricky0123/vad-web`); only speech is sent. Enables barge-in (`interrupt`).
 - **STT**: faster-whisper (local). Not final.
 - **LLM**: LangChain/LangGraph via OpenRouter (`ChatOpenRouter`, fallback `ChatOpenAI` with OpenRouter base_url).
   Model returns reply text **and an emotion label** per turn.
@@ -27,7 +29,7 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
 
 ## Current status
 - [x] .gitignore, pyproject.toml
-- [ ] Backend WebSocket skeleton
+- [x] Backend WebSocket skeleton (`/talk`)
 - [ ] STT → LLM → TTS streaming loop
 - [ ] Frontend Rive + wawa-lipsync
 - [ ] Emotion output → Rive inputs
