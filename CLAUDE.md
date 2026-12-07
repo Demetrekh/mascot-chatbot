@@ -6,9 +6,13 @@ Real-time talking mascot. Goal of this MVP: validate the pipeline and **voice �
 Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) → browser → Rive avatar
 
 - **Backend (Python, `app/`)**: FastAPI. Single WebSocket `/talk` (`app/routers/talk.py`, protocol in its docstring):
-  client sends utterance audio + control JSON; server streams transcript, emotion, TTS audio (per sentence), turn_end.
-- **VAD**: Silero in the browser (`@ricky0123/vad-web`); only speech is sent. Enables barge-in (`interrupt`).
-- **STT**: faster-whisper (local). Not final.
+  client sends speech_start / audio chunks / speech_end + control JSON; server streams transcript, emotion,
+  TTS audio (per sentence), turn_end.
+- **VAD**: Silero in the browser (`@ricky0123/vad-web`), built by a teammate; streams speech to `/talk`.
+  Input audio contract: PCM16, 16 kHz, mono.
+- **STT**: switchable via `STT_PROVIDER` in `.env` (`app/config.py`, `app/services/stt/`): `faster_whisper`
+  (default, transcribes on speech_end) or `vosk` (streaming partials). Both free/local; models live in `models/`.
+  New provider = implement `STT`/`STTSession` in `base.py` + add a case in `get_stt()`.
 - **LLM**: LangChain/LangGraph via OpenRouter (`ChatOpenRouter`, fallback `ChatOpenAI` with OpenRouter base_url).
   Model returns reply text **and an emotion label** per turn.
 - **TTS**: Kokoro (cheap, local). Needs `espeak-ng` installed on the system.
@@ -16,6 +20,10 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
 - **Frontend (`frontend/`, planned)**: Rive `.riv` avatar (`@rive-app/canvas`) + `wawa-lipsync` (npm).
   Lip sync runs in the browser on the audio actually being played → visemes drive Rive state machine inputs;
   emotion tag drives an emotion input. JS deps go in `frontend/package.json`, never `pyproject.toml`.
+
+## Languages
+MVP: English only. Full product must support 14: en, ru, es, de, fr, it, br (Portuguese–Brazil), tr, cs, fi,
+sv, no, ko, hi. Keep this in mind when choosing STT/TTS models.
 
 ## Principles
 - Streaming end-to-end; minimize time-to-first-audio.
@@ -30,9 +38,15 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
 ## Current status
 - [x] .gitignore, pyproject.toml
 - [x] Backend WebSocket skeleton (`/talk`)
-- [ ] STT → LLM → TTS streaming loop
+- [x] Switchable STT (faster-whisper, vosk) wired into `/talk`
+- [ ] LLM → TTS streaming loop
 - [ ] Frontend Rive + wawa-lipsync
 - [ ] Emotion output → Rive inputs
+
+## Commits
+After changing the project, end the final message with one suggested commit message covering all changes
+together: Conventional Commits style (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`, `build:`),
+medium-sized: a clear subject line (≤ 72 chars) plus 2–5 short bullets for the main changes. No more.
 
 ## Maintaining this file
 Update CLAUDE.md when a **durable** fact changes: architecture, a stack choice, a key decision and its reason,

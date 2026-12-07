@@ -21,8 +21,9 @@ dependencies = [
     "soundfile>=0.12",
     "numpy>=1.26",
 
-    # STT (local, cheap; swap for an API later if needed)
-    "faster-whisper>=1.1",
+    # STT (local, free; selected via STT_PROVIDER)
+    "faster-whisper>=1.1",           # utterance-based
+    "vosk>=0.3.45",                  # streaming
 
     # Streaming API
     "fastapi>=0.115",
