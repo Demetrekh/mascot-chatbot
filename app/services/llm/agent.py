@@ -29,11 +29,16 @@ def get_agent() -> Any:
 
 def build_agent(llm_cfg: LLMSettings, openrouter_cfg: OpenRouterSettings) -> Any:
     """Real agent: conversation memory is kept per thread_id, in memory. Echo: offline stand-in."""
-    if llm_cfg.provider is LLMProvider.ECHO:
+    if llm_cfg.provider == LLMProvider.ECHO:
         return EchoAgent(delay_ms=llm_cfg.echo_delay_ms)
     if openrouter_cfg.api_key is None:
         raise ValueError("OPENROUTER_API_KEY is not set (required when LLM_PROVIDER=openrouter)")
-    llm = ChatOpenRouter(model=openrouter_cfg.text_model, api_key=openrouter_cfg.api_key)
+    sort = openrouter_cfg.provider_sort
+    llm = ChatOpenRouter(
+        model=openrouter_cfg.text_model,
+        api_key=openrouter_cfg.api_key,
+        openrouter_provider={"sort": sort} if sort else None,
+    )
     return create_agent(
         model=llm,
         tools=[],

@@ -41,5 +41,8 @@ class FasterWhisperSTT(BatchSTT):
             # non-speech parts before decoding (second Silero pass, server side).
             vad_filter=self._vad_filter,
             condition_on_previous_text=False,  # avoids repetition/hallucination loops
+            # One decode only. The default retries at 5 higher temperatures when the result
+            # looks unreliable (typical on noisy audio) -> up to 6x the time (seen: 12 s).
+            temperature=0.0,
         )
         return " ".join(segment.text.strip() for segment in segments).strip()
