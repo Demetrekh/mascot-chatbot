@@ -346,6 +346,9 @@
         vadInstance = await vad.MicVAD.new({
             baseAssetPath: VAD_ASSET_PATH,
             onnxWASMBasePath: ORT_WASM_PATH,
+            positiveSpeechThreshold: 0.92,
+            negativeSpeechThreshold: 0.40,
+            minSpeechFrames: 8,
             // vad-web >= 0.0.31 takes the mic via getStream (a `stream` option is silently ignored).
             getStream: () => navigator.mediaDevices.getUserMedia({
                 audio: {
@@ -356,7 +359,7 @@
             }),
             // Silence needed before onSpeechEnd fires. Library default is 1400 ms, which delays
             // every reply. Lower = faster replies but may cut you off in mid-sentence pauses.
-            redemptionMs: 500,
+            redemptionMs: 300,
             // Fires for every 32 ms frame (frame = Float32Array, 16 kHz).
             onFrameProcessed: (probs, frame) => {
                 const pcm16 = float32ToInt16(frame);   // copy, so the library can reuse its buffer
