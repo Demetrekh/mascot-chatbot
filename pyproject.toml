@@ -11,29 +11,25 @@ dependencies = [
     "langchain-openrouter>=0.1",     # ChatOpenRouter
     "langchain-openai>=1.0",         # fallback: ChatOpenAI(base_url="https://openrouter.ai/api/v1")
     "openrouter>=0.1",               # official OpenRouter SDK (optional direct use)
-
     # Vector store
     "qdrant-client>=1.15",
-
     # TTS
     "kokoro>=0.9.4",
     "misaki[en]>=0.9.4",
     "soundfile>=0.12",
     "numpy>=1.26",
-
     # STT (local, free; selected via STT_PROVIDER)
     "faster-whisper>=1.1",           # utterance-based
     "vosk>=0.3.45",                  # streaming
-
     # Streaming API
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
     "websockets>=13.0",
-
     # Config / typing
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "python-dotenv>=1.0",
+    "httpx>=0.29.0",
 ]
 
 [dependency-groups]

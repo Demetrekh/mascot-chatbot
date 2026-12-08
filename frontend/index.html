@@ -298,6 +298,8 @@
                 const msg = JSON.parse(event.data);
                 switch (msg.type) {
                     case "transcript":
+                        console.log("[WS] transcript received", performance.now().toFixed(0), msg);
+                        log(`[transcript in ${(performance.now() - tSpeechEnd).toFixed(0)} ms]`);
                         if (msg.final) {
                             commitFinal(msg.text);
                         } else {
@@ -347,7 +349,7 @@
             baseAssetPath: VAD_ASSET_PATH,
             onnxWASMBasePath: ORT_WASM_PATH,
             positiveSpeechThreshold: 0.92,
-            negativeSpeechThreshold: 0.40,
+            negativeSpeechThreshold: 0.50,
             minSpeechFrames: 8,
             // vad-web >= 0.0.31 takes the mic via getStream (a `stream` option is silently ignored).
             getStream: () => navigator.mediaDevices.getUserMedia({
@@ -359,7 +361,7 @@
             }),
             // Silence needed before onSpeechEnd fires. Library default is 1400 ms, which delays
             // every reply. Lower = faster replies but may cut you off in mid-sentence pauses.
-            redemptionMs: 300,
+            redemptionMs: 1200,
             // Fires for every 32 ms frame (frame = Float32Array, 16 kHz).
             onFrameProcessed: (probs, frame) => {
                 const pcm16 = float32ToInt16(frame);   // copy, so the library can reuse its buffer
@@ -372,6 +374,8 @@
             },
             // First frame above the speech threshold: start streaming right away (low latency).
             onSpeechStart: () => {
+                console.log("[VAD] speech_start", performance.now().toFixed(0));
+                log(`[VAD start → ${performance.now().toFixed(0)} ms]`);
                 setStatus("Hearing you...");
                 if (ws && ws.readyState === WebSocket.OPEN) {
                     // Tell backend: audio chunks incoming, then send the buffered start of speech
@@ -402,13 +406,16 @@
                 }
             },
             onSpeechEnd: () => {
-                isSpeaking = false;
-                tSpeechEnd = performance.now();
-                setStatus("Processing...");
-                // Tell backend: utterance is done, finalize transcription
-                if (ws && ws.readyState === WebSocket.OPEN) {
-                    ws.send(JSON.stringify({type: "speech_end"}));
-                }
+                    console.log("[VAD] speech_end", performance.now().toFixed(0));
+                    log(`[VAD end → ${performance.now().toFixed(0)} ms]`);
+                    isSpeaking = false;
+                    tSpeechEnd = performance.now();
+                    setStatus("Processing...");
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send(JSON.stringify({type: "speech_end"}));
+                    }
+                    vadInstance.pause();
+                    setTimeout(() => vadInstance.start(), 1500);
             },
         });
         vadInstance.start();

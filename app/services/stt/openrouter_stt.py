@@ -61,7 +61,7 @@ class OpenRouterSTT(BatchSTT):
             json={
                 "model": model,
                 "input_audio": {"data": audio_b64, "format": "wav"},
-                "language": self._language,
+                **({"language": self._language} if self._language else {}),
             },
             timeout=30.0,
         )

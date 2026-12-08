@@ -1226,6 +1226,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "faster-whisper" },
+    { name = "httpx" },
     { name = "kokoro" },
     { name = "langchain" },
     { name = "langchain-openai" },
@@ -1256,6 +1257,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "faster-whisper", specifier = ">=1.1" },
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "kokoro", specifier = ">=0.9.4" },
     { name = "langchain", specifier = ">=1.0" },
     { name = "langchain-openai", specifier = ">=1.0" },

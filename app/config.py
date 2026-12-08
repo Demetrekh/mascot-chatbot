@@ -19,7 +19,7 @@ class STTProvider(StrEnum):
 
 class STTSettings(BaseModel):
     provider: STTProvider = STTProvider.FASTER_WHISPER
-    language: str = "en"
+    language: str = ""
 
     # Partials for batch providers (re-transcribe the growing buffer). Streaming providers ignore these.
     partials: bool = False
