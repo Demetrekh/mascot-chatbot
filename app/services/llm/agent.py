@@ -1,0 +1,45 @@
+from collections.abc import AsyncIterator
+from functools import lru_cache
+from typing import Any
+
+from langchain.agents import create_agent
+from langchain_core.messages import AIMessageChunk
+from langchain_openrouter import ChatOpenRouter
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.config import settings
+from app.services.llm.emotion import Emotion
+
+SYSTEM_PROMPT = f"""You are a friendly mascot talking with a person by voice.
+
+Rules:
+- Start EVERY reply with exactly one emotion tag, <emotion>X</emotion>, where X is one of:
+  {", ".join(Emotion)}. Choose the emotion that fits your reply. Then write the reply.
+- Your reply is spoken aloud. Keep it short (1-3 sentences) and conversational.
+- No markdown, lists, emojis, code or URLs.
+"""
+
+
+@lru_cache
+def get_agent() -> Any:
+    """The mascot agent (created once). Conversation memory is kept per thread_id, in memory."""
+    llm = ChatOpenRouter(model=settings.openrouter.text_model, api_key=settings.openrouter.api_key)
+    return create_agent(
+        model=llm,
+        tools=[],
+        system_prompt=SYSTEM_PROMPT,
+        checkpointer=InMemorySaver(),
+    )
+
+
+async def stream_reply(agent: Any, text: str, thread_id: str) -> AsyncIterator[str]:
+    """Stream the reply text token by token. Only text from the model node is yielded
+    (not tool-call arguments or tool output)."""
+    async for chunk, meta in agent.astream(
+        {"messages": [{"role": "user", "content": text}]},
+        config={"configurable": {"thread_id": thread_id}},
+        stream_mode="messages",
+    ):
+        is_model_text = meta.get("langgraph_node") == "model" and isinstance(chunk, AIMessageChunk)
+        if is_model_text and (piece := chunk.text):
+            yield piece
