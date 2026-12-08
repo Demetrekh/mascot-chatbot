@@ -33,9 +33,19 @@ class STTSettings(BaseModel):
     vosk_model_path: str = "models/vosk-model-small-en-us-0.15"
 
 
+class LLMProvider(StrEnum):
+    OPENROUTER = "openrouter"  # real agent (network, costs money)
+    ECHO = "echo"  # offline test stand-in: streams back "You said: ...", no network
+
+
+class LLMSettings(BaseModel):
+    provider: LLMProvider = LLMProvider.OPENROUTER  # LLM_PROVIDER
+    echo_delay_ms: int = 50  # LLM_ECHO_DELAY_MS: pause between streamed words in echo mode
+
+
 class OpenRouterSettings(BaseModel):
     text_model: str = "deepseek/deepseek-v4.1-flash"  # OPENROUTER_TEXT_MODEL
-    api_key: SecretStr  # OPENROUTER_API_KEY (required)
+    api_key: SecretStr | None = None  # OPENROUTER_API_KEY (required when LLM_PROVIDER=openrouter)
 
 
 class QdrantSettings(BaseModel):
@@ -49,6 +59,7 @@ class Settings(BaseSettings):
     Nested groups use `<GROUP>_<FIELD>`, split on the first underscore only:
       STT_PROVIDER=vosk            -> settings.stt.provider
       STT_WHISPER_MODEL=base       -> settings.stt.whisper_model
+      LLM_PROVIDER=echo            -> settings.llm.provider
       OPENROUTER_API_KEY=...       -> settings.openrouter.api_key
       QDRANT_HOST=...              -> settings.qdrant.host
     """
@@ -61,7 +72,8 @@ class Settings(BaseSettings):
     )
 
     stt: STTSettings = Field(default_factory=STTSettings)
-    openrouter: OpenRouterSettings
+    llm: LLMSettings = Field(default_factory=LLMSettings)
+    openrouter: OpenRouterSettings = Field(default_factory=OpenRouterSettings)
     qdrant: QdrantSettings = Field(default_factory=QdrantSettings)
 
 

@@ -7,7 +7,8 @@ from langchain_core.messages import AIMessageChunk
 from langchain_openrouter import ChatOpenRouter
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.config import settings
+from app.config import LLMProvider, LLMSettings, OpenRouterSettings, settings
+from app.services.llm.echo import EchoAgent
 from app.services.llm.emotion import Emotion
 
 SYSTEM_PROMPT = f"""You are a friendly mascot talking with a person by voice.
@@ -22,8 +23,17 @@ Rules:
 
 @lru_cache
 def get_agent() -> Any:
-    """The mascot agent (created once). Conversation memory is kept per thread_id, in memory."""
-    llm = ChatOpenRouter(model=settings.openrouter.text_model, api_key=settings.openrouter.api_key)
+    """The configured agent (created once)."""
+    return build_agent(settings.llm, settings.openrouter)
+
+
+def build_agent(llm_cfg: LLMSettings, openrouter_cfg: OpenRouterSettings) -> Any:
+    """Real agent: conversation memory is kept per thread_id, in memory. Echo: offline stand-in."""
+    if llm_cfg.provider is LLMProvider.ECHO:
+        return EchoAgent(delay_ms=llm_cfg.echo_delay_ms)
+    if openrouter_cfg.api_key is None:
+        raise ValueError("OPENROUTER_API_KEY is not set (required when LLM_PROVIDER=openrouter)")
+    llm = ChatOpenRouter(model=openrouter_cfg.text_model, api_key=openrouter_cfg.api_key)
     return create_agent(
         model=llm,
         tools=[],
