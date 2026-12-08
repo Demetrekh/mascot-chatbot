@@ -1,6 +1,6 @@
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Audio format the client (browser VAD) sends to /talk: PCM16, mono.
@@ -11,6 +11,12 @@ class STTProvider(StrEnum):
     FASTER_WHISPER = "faster_whisper"  # buffers the utterance, transcribes on speech_end
     VOSK = "vosk"  # true streaming, partial transcripts while the user speaks
 
+class OpenRouterSettings(BaseSettings):
+    api_key: SecretStr = Field(alias="openrouter_api_key")
+
+class QdrantSettings(BaseSettings):
+    host: str = Field(alias="qdrant_host")
+    api_key: str = Field(alias="qdrant_api_key")
 
 class STTSettings(BaseModel):
     provider: STTProvider = STTProvider.FASTER_WHISPER
@@ -40,6 +46,10 @@ class Settings(BaseSettings):
     )
 
     stt: STTSettings = Field(default_factory=STTSettings)
+
+    openrouter: OpenRouterSettings = Field(default_factory=OpenRouterSettings)
+
+    qdrant: QdrantSettings = Field(default_factory=QdrantSettings)
 
 
 settings = Settings()
