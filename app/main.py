@@ -5,13 +5,16 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from app.routers import talk
+from app.services.llm import get_agent
 from app.services.stt import get_stt
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # Load the STT model at startup instead of on the first /talk connection.
+    # Build models at startup instead of on the first /talk connection, so config errors
+    # (missing model, missing OPENROUTER_API_KEY) show up immediately.
     await asyncio.to_thread(get_stt)
+    get_agent()
     yield
 
 

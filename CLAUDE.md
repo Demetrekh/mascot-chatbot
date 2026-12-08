@@ -19,6 +19,7 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   (model node only). Memory: `InMemorySaver`, one thread per WebSocket connection. Emotion = leading
   `<emotion>X</emotion>` tag parsed from the stream (not structured output: that would block streaming).
   Emotion set in `emotion.py` is a placeholder until the Rive state machine is designed.
+  `LLM_PROVIDER=echo`: offline stand-in (streams "You said: …", cycles emotions) for frontend testing.
 - **TTS**: Kokoro (cheap, local). Needs `espeak-ng` installed on the system.
 - **Memory/RAG**: Qdrant (`qdrant-client`).
 - **Frontend (`frontend/`, planned)**: Rive `.riv` avatar (`@rive-app/canvas`) + `wawa-lipsync` (npm).
