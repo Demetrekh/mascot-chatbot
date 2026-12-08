@@ -32,4 +32,13 @@ def get_stt() -> STT:
             from app.services.stt.vosk_stt import VoskSTT
 
             return VoskSTT(model_path=cfg.vosk_model_path, sample_rate=STT_SAMPLE_RATE)
+        case STTProvider.OPENROUTER:
+            from app.services.stt.openrouter_stt import OpenRouterSTT
+
+            return OpenRouterSTT(
+                model=cfg.openrouter_stt_model,
+                language=cfg.language,
+                partials=partials,
+            )
+
     raise ValueError(f"Unknown STT provider: {cfg.provider}")

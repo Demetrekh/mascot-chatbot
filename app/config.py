@@ -14,6 +14,7 @@ ENV_FILE = os.getenv("MASCOT_ENV_FILE", ".env") or None
 class STTProvider(StrEnum):
     FASTER_WHISPER = "faster_whisper"  # batch: transcribes on speech_end (optional partials)
     VOSK = "vosk"  # true streaming, partial transcripts while the user speaks
+    OPENROUTER = "openrouter"
 
 
 class STTSettings(BaseModel):
@@ -31,6 +32,7 @@ class STTSettings(BaseModel):
     whisper_download_root: str = "models/whisper"
 
     vosk_model_path: str = "models/vosk-model-small-en-us-0.15"
+    openrouter_stt_model: str = "openai/whisper-large-v3-turbo"
 
 
 class LLMProvider(StrEnum):
