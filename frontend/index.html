@@ -1,66 +1,99 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Mascot Talk</title>
-<style>
-   * { margin: 0; box-sizing: border-box; }
-   body {
-     font-family: system-ui, sans-serif;
-     display: flex;
-     flex-direction: column;
-     align-items: center;
-     justify-content: center;
-     min-height: 100vh;
-     background: #0f0f0f;
-     color: #e0e0e0;
-   }
-   #mascot-area {
-     width: 300px;
-     height: 300px;
-     border-radius: 50%;
-     background: #1a1a2e;
-     display: flex;
-     align-items: center;
-     justify-content: center;
-     font-size: 5rem;
-     margin-bottom: 2rem;
-     transition: background 0.3s;
-   }
-   #mascot-area.listening { background: #16213e; }
-   #mascot-area.speaking  { background: #0f3460; }
-   #status {
-     font-size: 0.9rem;
-     color: #888;
-     margin-bottom: 1rem;
-   }
-   #transcript-box {
-     width: 90%;
-     max-width: 500px;
-     max-height: 300px;
-     overflow-y: auto;
-     padding: 1rem;
-     background: #1a1a1a;
-     border-radius: 8px;
-     font-size: 0.85rem;
-     line-height: 1.6;
-   }
-   .msg-user { color: #81d4fa; }
-   .msg-bot  { color: #a5d6a7; }
-   .msg-info { color: #666; font-style: italic; }
-   button {
-     margin-top: 1.5rem;
-     padding: 0.8rem 2rem;
-     font-size: 1rem;
-     border: none;
-     border-radius: 6px;
-     background: #e94560;
-     color: white;
-     cursor: pointer;
-   }
-   button:disabled { opacity: 0.4; cursor: default; }
-</style>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <title>Mascot Talk</title>
+    <style>
+        * {
+            margin: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: system-ui, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            background: #0f0f0f;
+            color: #e0e0e0;
+        }
+
+        #mascot-area {
+            width: 300px;
+            height: 300px;
+            border-radius: 50%;
+            background: #1a1a2e;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 5rem;
+            margin-bottom: 2rem;
+            transition: background 0.3s;
+        }
+
+        #mascot-area.listening {
+            background: #16213e;
+        }
+
+        #mascot-area.speaking {
+            background: #0f3460;
+        }
+
+        #status {
+            font-size: 0.9rem;
+            color: #888;
+            margin-bottom: 1rem;
+        }
+
+        #transcript-box {
+            width: 90%;
+            max-width: 500px;
+            max-height: 300px;
+            overflow-y: auto;
+            padding: 1rem;
+            background: #1a1a1a;
+            border-radius: 8px;
+            font-size: 0.85rem;
+            line-height: 1.6;
+        }
+
+        .msg-user {
+            color: #81d4fa;
+        }
+
+        .msg-bot {
+            color: #a5d6a7;
+        }
+
+        .msg-info {
+            color: #666;
+            font-style: italic;
+        }
+
+        .msg-partial {
+            color: #90a4ae;
+            font-style: italic;
+        }
+
+        button {
+            margin-top: 1.5rem;
+            padding: 0.8rem 2rem;
+            font-size: 1rem;
+            border: none;
+            border-radius: 6px;
+            background: #e94560;
+            color: white;
+            cursor: pointer;
+        }
+
+        button:disabled {
+            opacity: 0.4;
+            cursor: default;
+        }
+    </style>
 </head>
 <body>
 <div id="mascot-area">🤖</div>
@@ -71,222 +104,328 @@
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.wasm.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.31/dist/bundle.min.js"></script>
 <script>
-   /*
-     STREAMING ARCHITECTURE
-     ======================
-     One audio path: the VAD library captures the mic, resamples to 16 kHz and hands us
-     512-sample (32 ms) frames via onFrameProcessed. We use those frames both ways:
-       - while idle: keep the last PREROLL_FRAMES frames in a rolling buffer (preRoll)
-       - on speech start: send speech_start, flush preRoll (so the first word isn't clipped),
-         then stream every frame live until speech end
-     Protocol (client -> server):
-       {"type": "speech_start"}    VAD detected speech beginning
-       binary                      PCM16 16kHz mono chunks (~32ms each, ~1KB)
-       {"type": "speech_end"}      VAD detected speech end
-       {"type": "interrupt"}       user barged in while bot was speaking
-     Protocol (server -> client):
-       {"type": "transcript", "text": str}
-       {"type": "emotion", "value": str}
-       binary                      TTS audio chunk (PCM16, 24kHz, mono)
-       {"type": "turn_end"}
-   */
-   const WS_URL = "ws://localhost:8000/talk";
-   // Where vad-web loads its worklet + Silero .onnx model, and onnxruntime its .wasm files.
-   // Must match the versions in the <script> tags above. Set explicitly: otherwise they may be
-   // requested from our own server ("/") and 404.
-   const VAD_ASSET_PATH = "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.31/dist/";
-   const ORT_WASM_PATH  = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
-   const statusEl     = document.getElementById("status");
-   const transcriptEl = document.getElementById("transcript-box");
-   const mascotEl     = document.getElementById("mascot-area");
-   const startBtn     = document.getElementById("start-btn");
-   let ws = null;
-   let vadInstance = null;
-   let isSpeaking = false;   // true while VAD says user is talking
-   let tSpeechEnd = null;    // performance.now() at onSpeechEnd; used to log time to first audio
-   // Rolling buffer of the most recent mic frames (Int16Array, 512 samples = 32 ms each).
-   // The VAD needs a few hundred ms to be sure it heard speech; this recovers that audio.
-   const PREROLL_FRAMES = 12;   // ~384 ms
-   const preRoll = [];
-   // ── Audio playback context (for TTS audio from server) ──────────
-   const playbackCtx = new AudioContext({ sampleRate: 24000 });
-   const audioQueue = [];
-   let isQueuePlaying = false;
-   let isPlaying = false;
-   // ── Helpers ─────────────────────────────────────────────────────
-   function log(text, cls = "msg-info") {
-     const div = document.createElement("div");
-     div.className = cls;
-     div.textContent = text;
-     transcriptEl.appendChild(div);
-     transcriptEl.scrollTop = transcriptEl.scrollHeight;
-   }
-   function setStatus(text) { statusEl.textContent = text; }
-   /** Convert Float32Array (-1..1) -> Int16Array (-32768..32767) */
-   function float32ToInt16(float32) {
-     const int16 = new Int16Array(float32.length);
-     for (let i = 0; i < float32.length; i++) {
-       const s = Math.max(-1, Math.min(1, float32[i]));
-       int16[i] = s < 0 ? s * 32768 : s * 32767;
-     }
-     return int16;
-   }
-   /** Queue a PCM16 24kHz mono chunk for playback */
-   function queueAudio(pcm16Bytes) {
-     const int16 = new Int16Array(pcm16Bytes);
-     const float32 = new Float32Array(int16.length);
-     for (let i = 0; i < int16.length; i++) {
-       float32[i] = int16[i] / 32768;
-     }
-     audioQueue.push(float32);
-     if (!isQueuePlaying) playNext();
-   }
-   function playNext() {
-     if (audioQueue.length === 0) {
-       isQueuePlaying = false;
-       isPlaying = false;
-       mascotEl.className = "listening";
-       return;
-     }
-     isQueuePlaying = true;
-     isPlaying = true;
-     mascotEl.className = "speaking";
-     const samples = audioQueue.shift();
-     const buffer = playbackCtx.createBuffer(1, samples.length, 24000);
-     buffer.copyToChannel(samples, 0);
-     const source = playbackCtx.createBufferSource();
-     source.buffer = buffer;
-     source.connect(playbackCtx.destination);
-     source.onended = playNext;
-     source.start();
-   }
-   function stopPlayback() {
-     audioQueue.length = 0;
-     isQueuePlaying = false;
-     isPlaying = false;
-     mascotEl.className = "listening";
-   }
-   // ── WebSocket ───────────────────────────────────────────────────
-   function connectWS() {
-     ws = new WebSocket(WS_URL);
-     ws.binaryType = "arraybuffer";
-     ws.onopen = () => {
-       setStatus("Connected - listening...");
-       mascotEl.className = "listening";
-     };
-     ws.onclose = () => {
-       setStatus("Disconnected");
-       mascotEl.className = "";
-     };
-     ws.onmessage = (event) => {
-       if (event.data instanceof ArrayBuffer) {
-         // Binary = TTS audio chunk (PCM16, 24kHz, mono)
-         if (tSpeechEnd !== null) {
-           // Excludes the redemptionMs silence wait that happened before onSpeechEnd
-           log(`first audio: ${Math.round(performance.now() - tSpeechEnd)} ms after speech end`);
-           tSpeechEnd = null;
-         }
-         queueAudio(event.data);
-       } else {
-         const msg = JSON.parse(event.data);
-         switch (msg.type) {
-           case "transcript":
-             log(`You: ${msg.text}`, "msg-user");
-             break;
-           case "reply":
-             log(`Bot: ${msg.text}`, "msg-bot");
-             break;
-           case "emotion":
-             log(`[emotion: ${msg.value}]`);
-             break;
-           case "turn_end":
-             setStatus("Listening...");
-             break;
-         }
-       }
-     };
-   }
-   // ── VAD + streaming mic capture ─────────────────────────────────
-   async function startVAD() {
-     // VAD: captures the mic stream, resamples to 16 kHz, emits 512-sample frames.
-     vadInstance = await vad.MicVAD.new({
-       baseAssetPath: VAD_ASSET_PATH,
-       onnxWASMBasePath: ORT_WASM_PATH,
-       // vad-web >= 0.0.31 takes the mic via getStream (a `stream` option is silently ignored).
-       getStream: () => navigator.mediaDevices.getUserMedia({
-         audio: {
-           channelCount: 1,
-           echoCancellation: true,
-           noiseSuppression: true,
-         }
-       }),
-       // Silence needed before onSpeechEnd fires. Library default is 1400 ms, which delays
-       // every reply. Lower = faster replies but may cut you off in mid-sentence pauses.
-       redemptionMs: 500,
-       // Fires for every 32 ms frame (frame = Float32Array, 16 kHz).
-       onFrameProcessed: (probs, frame) => {
-         const pcm16 = float32ToInt16(frame);   // copy, so the library can reuse its buffer
-         if (isSpeaking) {
-           if (ws && ws.readyState === WebSocket.OPEN) ws.send(pcm16.buffer);
-         } else {
-           preRoll.push(pcm16);
-           if (preRoll.length > PREROLL_FRAMES) preRoll.shift();
-         }
-       },
-       // First frame above the speech threshold: start streaming right away (low latency).
-       onSpeechStart: () => {
-         setStatus("Hearing you...");
-         if (ws && ws.readyState === WebSocket.OPEN) {
-           // Tell backend: audio chunks incoming, then send the buffered start of speech
-           ws.send(JSON.stringify({ type: "speech_start" }));
-           for (const chunk of preRoll) ws.send(chunk.buffer);
-         }
-         preRoll.length = 0;
-         isSpeaking = true;
-       },
-       // Speech confirmed (lasted >= minSpeechMs): only now barge in, so a cough or click
-       // that ends up as a misfire doesn't cut the mascot off.
-       onSpeechRealStart: () => {
-         if (isPlaying) {
-           stopPlayback();
-           if (ws && ws.readyState === WebSocket.OPEN) {
-             ws.send(JSON.stringify({ type: "interrupt" }));
-           }
-         }
-       },
-       // Too-short noise (< minSpeechMs): onSpeechStart fired but onSpeechEnd never will.
-       // Stop streaming; the server discards the stale session at the next speech_start.
-       onVADMisfire: () => {
-         isSpeaking = false;
-         setStatus("Listening...");
-       },
-       onSpeechEnd: () => {
-         isSpeaking = false;
-         tSpeechEnd = performance.now();
-         setStatus("Processing...");
-         // Tell backend: utterance is done, finalize transcription
-         if (ws && ws.readyState === WebSocket.OPEN) {
-           ws.send(JSON.stringify({ type: "speech_end" }));
-         }
-       },
-     });
-     vadInstance.start();
-   }
-   // ── Boot ────────────────────────────────────────────────────────
-   startBtn.addEventListener("click", async () => {
-     startBtn.disabled = true;
-     setStatus("Loading VAD model...");
-     try {
-       await playbackCtx.resume();
-       connectWS();
-       await startVAD();
-       setStatus("Listening...");
-     } catch (err) {
-       setStatus(`Error: ${err.message}`);
-       console.error(err);
-       startBtn.disabled = false;
-     }
-   });
+    /*
+      STREAMING ARCHITECTURE
+      ======================
+      One audio path: the VAD library captures the mic, resamples to 16 kHz and hands us
+      512-sample (32 ms) frames via onFrameProcessed. We use those frames both ways:
+        - while idle: keep the last PREROLL_FRAMES frames in a rolling buffer (preRoll)
+        - on speech start: send speech_start, flush preRoll (so the first word isn't clipped),
+          then stream every frame live until speech end
+      Protocol (client -> server):
+        {"type": "speech_start"}    VAD detected speech beginning
+        binary                      PCM16 16kHz mono chunks (~32ms each, ~1KB)
+        {"type": "speech_end"}      VAD detected speech end
+        {"type": "interrupt"}       user barged in while bot was speaking
+      Protocol (server -> client):
+        {"type": "transcript", "text": str}
+        {"type": "emotion", "value": str}
+        binary                      TTS audio chunk (PCM16, 24kHz, mono)
+        {"type": "turn_end"}
+    */
+    const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+    const WS_URL = `${wsProto}//${location.host}/talk`;
+    // Where vad-web loads its worklet + Silero .onnx model, and onnxruntime its .wasm files.
+    // Must match the versions in the <script> tags above. Set explicitly: otherwise they may be
+    // requested from our own server ("/") and 404.
+    const VAD_ASSET_PATH = "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.31/dist/";
+    const ORT_WASM_PATH = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
+    const statusEl = document.getElementById("status");
+    const transcriptEl = document.getElementById("transcript-box");
+    const mascotEl = document.getElementById("mascot-area");
+    const startBtn = document.getElementById("start-btn");
+    let ws = null;
+    let vadInstance = null;
+    let isSpeaking = false;   // true while VAD says user is talking
+    let tSpeechEnd = null;    // performance.now() at onSpeechEnd; used to log time to first audio
+    // Rolling buffer of the most recent mic frames (Int16Array, 512 samples = 32 ms each).
+    // The VAD needs a few hundred ms to be sure it heard speech; this recovers that audio.
+    const PREROLL_FRAMES = 12;   // ~384 ms
+    const preRoll = [];
+
+    // ── Partial transcript state
+    let partialLine = null;
+    let replyLine = null; // the live grey line, or null
+
+    function showPartial(text) {
+        if (!text) return;
+        if (!partialLine) {
+            partialLine = document.createElement("div");
+            partialLine.className = "msg-partial";
+            transcriptEl.appendChild(partialLine);
+        }
+        // partials are re-transcriptions, text can shrink
+        partialLine.textContent = `You: ${text}`;
+        transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    }
+
+    function commitFinal(text) {
+        if (partialLine) {
+            partialLine.remove();
+            partialLine = null;
+        }
+        if (text) log(`You: ${text}`, "msg-user");
+    }
+
+    function clearPartial() {
+        if (partialLine) {
+            partialLine.remove();
+            partialLine = null;
+        }
+    }
+
+    // ── Audio playback context (for TTS audio from server) ──────────
+    const playbackCtx = new AudioContext({sampleRate: 24000});
+    const audioQueue = [];
+    let isQueuePlaying = false;
+    let isPlaying = false;
+    let currentSource = null;
+    let nextTime = 0;
+    let dropAudio = false;
+
+    // ── Helpers ─────────────────────────────────────────────────────
+    function log(text, cls = "msg-info") {
+        const div = document.createElement("div");
+        div.className = cls;
+        div.textContent = text;
+        transcriptEl.appendChild(div);
+        transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    }
+
+    function setStatus(text) {
+        statusEl.textContent = text;
+    }
+
+    /** Convert Float32Array (-1..1) -> Int16Array (-32768..32767) */
+    function float32ToInt16(float32) {
+        const int16 = new Int16Array(float32.length);
+        for (let i = 0; i < float32.length; i++) {
+            const s = Math.max(-1, Math.min(1, float32[i]));
+            int16[i] = s < 0 ? s * 32768 : s * 32767;
+        }
+        return int16;
+    }
+
+    /** Queue a PCM16 24kHz mono chunk for playback */
+    function queueAudio(pcm16Bytes) {
+        if (dropAudio) return;
+        const int16 = new Int16Array(pcm16Bytes);
+        const float32 = new Float32Array(int16.length);
+        for (let i = 0; i < int16.length; i++) {
+            float32[i] = int16[i] / 32768;
+        }
+        audioQueue.push(float32);
+        if (!isQueuePlaying) {
+            nextTime = playbackCtx.currentTime;
+            playNext();
+        }
+    }
+
+    function playNext() {
+        if (audioQueue.length === 0) {
+            isQueuePlaying = false;
+            isPlaying = false;
+            currentSource = null;
+            mascotEl.className = "listening";
+            return;
+        }
+        isQueuePlaying = true;
+        isPlaying = true;
+        mascotEl.className = "speaking";
+        const samples = audioQueue.shift();
+        const buffer = playbackCtx.createBuffer(1, samples.length, 24000);
+        buffer.copyToChannel(samples, 0);
+        const source = playbackCtx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(playbackCtx.destination);
+        source.onended = playNext;
+        currentSource = source;
+        const startAt = Math.max(playbackCtx.currentTime, nextTime);
+        source.start(startAt);
+        nextTime = startAt + buffer.duration;
+    }
+
+    function stopPlayback() {
+        audioQueue.length = 0;
+        if (currentSource) {
+            try {
+                currentSource.stop();
+            } catch (_) {
+            }
+            currentSource = null;
+        }
+        isQueuePlaying = false;
+        isPlaying = false;
+        dropAudio = true;
+        mascotEl.className = "listening";
+    }
+
+    // ── WebSocket ───────────────────────────────────────────────────
+    const RECONNECT_DELAY_MS = 2000;
+    let reconnectTimer = null;
+
+    function connectWS() {
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        ws = new WebSocket(WS_URL);
+        ws.binaryType = "arraybuffer";
+        ws.onopen = () => {
+            setStatus("Connected - listening...");
+            mascotEl.className = "listening";
+        };
+        ws.onerror = (err) => {
+            console.error("WebSocket error:", err);
+            log("Connection error", "msg-info");
+        };
+
+        ws.onclose = () => {
+            setStatus("Disconnected, reconnecting...");
+            mascotEl.className = "";
+            reconnectTimer = setTimeout(connectWS, RECONNECT_DELAY_MS);
+        };
+        ws.onmessage = (event) => {
+            if (event.data instanceof ArrayBuffer) {
+                // Binary = TTS audio chunk (PCM16, 24kHz, mono)
+                if (tSpeechEnd !== null) {
+                    // Excludes the redemptionMs silence wait that happened before onSpeechEnd
+                    log(`first audio: ${Math.round(performance.now() - tSpeechEnd)} ms after speech end`);
+                    tSpeechEnd = null;
+                }
+                queueAudio(event.data);
+            } else {
+                const msg = JSON.parse(event.data);
+                switch (msg.type) {
+                    case "transcript":
+                        if (msg.final) {
+                            commitFinal(msg.text);
+                        } else {
+                            showPartial(msg.text);
+                        }
+                        break;
+                    case "reply":
+                        if (msg.final) {
+                            // Final: remove live line, add the complete text
+                            if (replyLine) {
+                                replyLine.remove();
+                                replyLine = null;
+                            }
+                            if (msg.text) log(`Bot: ${msg.text}`, "msg-bot");
+                        } else {
+                            // Streaming chunk: append to live line
+                            if (!replyLine) {
+                                replyLine = document.createElement("div");
+                                replyLine.className = "msg-bot";
+                                replyLine.textContent = "Bot: ";
+                                transcriptEl.appendChild(replyLine);
+                            }
+                            replyLine.textContent += msg.text;
+                            transcriptEl.scrollTop = transcriptEl.scrollHeight;
+                        }
+                        break;
+                    case "emotion":
+                        log(`[emotion: ${msg.value}]`);
+                        break;
+                    case "error":
+                        log(`Error: ${msg.message}`, "msg-info");
+                        console.error("Server error:", msg.message);
+                        break;
+                    case "turn_end":
+                        dropAudio = false;
+                        setStatus("Listening...");
+                        break;
+                }
+            }
+        };
+    }
+
+    // ── VAD + streaming mic capture ─────────────────────────────────
+    async function startVAD() {
+        // VAD: captures the mic stream, resamples to 16 kHz, emits 512-sample frames.
+        vadInstance = await vad.MicVAD.new({
+            baseAssetPath: VAD_ASSET_PATH,
+            onnxWASMBasePath: ORT_WASM_PATH,
+            // vad-web >= 0.0.31 takes the mic via getStream (a `stream` option is silently ignored).
+            getStream: () => navigator.mediaDevices.getUserMedia({
+                audio: {
+                    channelCount: 1,
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                }
+            }),
+            // Silence needed before onSpeechEnd fires. Library default is 1400 ms, which delays
+            // every reply. Lower = faster replies but may cut you off in mid-sentence pauses.
+            redemptionMs: 500,
+            // Fires for every 32 ms frame (frame = Float32Array, 16 kHz).
+            onFrameProcessed: (probs, frame) => {
+                const pcm16 = float32ToInt16(frame);   // copy, so the library can reuse its buffer
+                if (isSpeaking) {
+                    if (ws && ws.readyState === WebSocket.OPEN) ws.send(pcm16.buffer);
+                } else {
+                    preRoll.push(pcm16);
+                    if (preRoll.length > PREROLL_FRAMES) preRoll.shift();
+                }
+            },
+            // First frame above the speech threshold: start streaming right away (low latency).
+            onSpeechStart: () => {
+                setStatus("Hearing you...");
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    // Tell backend: audio chunks incoming, then send the buffered start of speech
+                    ws.send(JSON.stringify({type: "speech_start"}));
+                    for (const chunk of preRoll) ws.send(chunk.buffer);
+                }
+                preRoll.length = 0;
+                isSpeaking = true;
+            },
+            // Speech confirmed (lasted >= minSpeechMs): only now barge in, so a cough or click
+            // that ends up as a misfire doesn't cut the mascot off.
+            onSpeechRealStart: () => {
+                if (isPlaying) {
+                    stopPlayback();
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send(JSON.stringify({type: "interrupt"}));
+                    }
+                }
+            },
+            // Too-short noise (< minSpeechMs): onSpeechStart fired but onSpeechEnd never will.
+            // Stop streaming; the server discards the stale session at the next speech_start.
+            onVADMisfire: () => {
+                isSpeaking = false;
+                clearPartial();
+                setStatus("Listening...");
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({type: "speech_cancel"}));
+                }
+            },
+            onSpeechEnd: () => {
+                isSpeaking = false;
+                tSpeechEnd = performance.now();
+                setStatus("Processing...");
+                // Tell backend: utterance is done, finalize transcription
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({type: "speech_end"}));
+                }
+            },
+        });
+        vadInstance.start();
+    }
+
+    // ── Boot ────────────────────────────────────────────────────────
+    startBtn.addEventListener("click", async () => {
+        startBtn.disabled = true;
+        setStatus("Loading VAD model...");
+        try {
+            await playbackCtx.resume();
+            connectWS();
+            await startVAD();
+            setStatus("Listening...");
+        } catch (err) {
+            setStatus(`Error: ${err.message}`);
+            console.error(err);
+            startBtn.disabled = false;
+        }
+    });
 </script>
 </body>
 </html>
