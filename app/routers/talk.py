@@ -25,12 +25,14 @@ reply is still running replaces that reply.
 import asyncio
 import json
 import logging
+import time
 import uuid
 from contextlib import suppress
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
+from app.config import STT_SAMPLE_RATE
 from app.services.llm import Emotion, get_agent, split_emotion, stream_reply
 from app.services.stt import STT, STTSession, get_stt
 
@@ -71,6 +73,7 @@ async def talk(
     thread_id = uuid.uuid4().hex  # conversation memory is per connection
     session: STTSession | None = None
     last_partial = ""
+    audio_bytes = 0  # received in the current utterance (for the STT timing log)
     reply_task: asyncio.Task | None = None
 
     def cancel_reply() -> None:
@@ -87,7 +90,8 @@ async def talk(
 
             if (chunk := msg.get("bytes")) is not None:
                 if session is None:
-                    session, last_partial = stt.create_session(), ""
+                    session, last_partial, audio_bytes = stt.create_session(), "", 0
+                audio_bytes += len(chunk)
                 partial = await session.feed(chunk)
                 if partial and partial != last_partial:
                     last_partial = partial
@@ -106,12 +110,19 @@ async def talk(
                 case "speech_start":
                     # Don't cancel the reply here: speech_start may still turn out to be a
                     # misfire. Barge-in comes as "interrupt" once speech is confirmed.
-                    session, last_partial = stt.create_session(), ""
+                    session, last_partial, audio_bytes = stt.create_session(), "", 0
                 case "speech_end":
                     if session is None:
                         continue
+                    started = time.perf_counter()
                     text = await session.finish()
                     session = None
+                    logger.info(
+                        "STT %s: %.2f s for %.1f s of audio",
+                        type(stt).__name__,
+                        time.perf_counter() - started,
+                        audio_bytes / (STT_SAMPLE_RATE * 2),
+                    )
                     await ws.send_json({"type": "transcript", "text": text, "final": True})
                     if not text:
                         await ws.send_json({"type": "turn_end"})

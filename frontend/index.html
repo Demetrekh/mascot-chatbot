@@ -143,6 +143,35 @@
     const PREROLL_FRAMES = 12;   // ~384 ms
     const preRoll = [];
 
+    // Background voices can keep the VAD in "speaking" state forever; force an end after this.
+    const MAX_UTTERANCE_MS = 10000;
+    let maxUtteranceTimer = null;
+    // Timing logs (all relative to speech end) to see whether VAD, STT or LLM is slow.
+    let tSpeechStart = null;
+    let sttPending = false;    // waiting for the final transcript
+    let replyPending = false;  // waiting for the first reply text
+
+    function sinceSpeechEnd() {
+        return Math.round(performance.now() - tSpeechEnd);
+    }
+
+    /** End the current utterance: from the VAD (forced=false) or the max-length timer (forced=true). */
+    function endUtterance(forced) {
+        if (!isSpeaking) return;   // already ended (e.g. forced earlier, then VAD caught up)
+        isSpeaking = false;
+        clearTimeout(maxUtteranceTimer);
+        maxUtteranceTimer = null;
+        tSpeechEnd = performance.now();
+        sttPending = replyPending = true;
+        const ms = Math.round(tSpeechEnd - tSpeechStart);
+        log(`VAD: speech ${ms} ms${forced ? " (forced: max length reached, background noise?)" : ""}`);
+        setStatus("Processing...");
+        // Tell backend: utterance is done, finalize transcription
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({type: "speech_end"}));
+        }
+    }
+
     // ── Partial transcript state
     let partialLine = null;
     let replyLine = null; // the live grey line, or null
@@ -299,6 +328,10 @@
                 switch (msg.type) {
                     case "transcript":
                         if (msg.final) {
+                            if (sttPending) {
+                                log(`STT: final transcript ${sinceSpeechEnd()} ms after speech end`);
+                                sttPending = false;
+                            }
                             commitFinal(msg.text);
                         } else {
                             showPartial(msg.text);
@@ -313,6 +346,10 @@
                             }
                             if (msg.text) log(`Bot: ${msg.text}`, "msg-bot");
                         } else {
+                            if (replyPending) {
+                                log(`LLM: first reply text ${sinceSpeechEnd()} ms after speech end`);
+                                replyPending = false;
+                            }
                             // Streaming chunk: append to live line
                             if (!replyLine) {
                                 replyLine = document.createElement("div");
@@ -355,8 +392,17 @@
                     channelCount: 1,
                     echoCancellation: true,
                     noiseSuppression: true,
+                    // Auto gain boosts quiet, distant voices (colleagues) up to the level of the
+                    // speaker's voice; off = background speech stays quiet for the VAD.
+                    autoGainControl: false,
                 }
             }),
+            // Newer Silero model: better at separating speech from noise than the default "legacy".
+            model: "v5",
+            // Speech probability needed to START speech (default 0.3) and to STAY in speech
+            // (default 0.25). Higher = quiet background voices neither trigger nor prolong it.
+            positiveSpeechThreshold: 0.5,
+            negativeSpeechThreshold: 0.35,
             // Silence needed before onSpeechEnd fires. Library default is 1400 ms, which delays
             // every reply. Lower = faster replies but may cut you off in mid-sentence pauses.
             redemptionMs: 300,
@@ -380,6 +426,9 @@
                 }
                 preRoll.length = 0;
                 isSpeaking = true;
+                tSpeechStart = performance.now();
+                clearTimeout(maxUtteranceTimer);
+                maxUtteranceTimer = setTimeout(() => endUtterance(true), MAX_UTTERANCE_MS);
             },
             // Speech confirmed (lasted >= minSpeechMs): only now barge in, so a cough or click
             // that ends up as a misfire doesn't cut the mascot off.
@@ -394,22 +443,17 @@
             // Too-short noise (< minSpeechMs): onSpeechStart fired but onSpeechEnd never will.
             // Stop streaming; the server discards the stale session at the next speech_start.
             onVADMisfire: () => {
+                if (!isSpeaking) return;   // utterance was already force-ended
                 isSpeaking = false;
+                clearTimeout(maxUtteranceTimer);
+                maxUtteranceTimer = null;
                 clearPartial();
                 setStatus("Listening...");
                 if (ws && ws.readyState === WebSocket.OPEN) {
                     ws.send(JSON.stringify({type: "speech_cancel"}));
                 }
             },
-            onSpeechEnd: () => {
-                isSpeaking = false;
-                tSpeechEnd = performance.now();
-                setStatus("Processing...");
-                // Tell backend: utterance is done, finalize transcription
-                if (ws && ws.readyState === WebSocket.OPEN) {
-                    ws.send(JSON.stringify({type: "speech_end"}));
-                }
-            },
+            onSpeechEnd: () => endUtterance(false),
         });
         vadInstance.start();
     }
