@@ -20,7 +20,7 @@ HALLUCINATIONS = frozenset(
         "please subscribe",
         "like and subscribe",
         "subscribe to my channel",
-        "subtitles by the amaraorg community",
+        "subtitles by the amara org community",
         "transcription by castingwords",
         "bye",
         "bye bye",
@@ -30,7 +30,7 @@ HALLUCINATIONS = frozenset(
 
 
 def normalize(text: str) -> str:
-    text = re.sub(r"[^\w\s]", "", text.lower())
+    text = re.sub(r"[^\w\s]", " ", text.lower())  # "Bye-bye." -> "bye bye"
     return " ".join(text.split())
 
 
