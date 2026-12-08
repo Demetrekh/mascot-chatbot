@@ -20,18 +20,26 @@ class FasterWhisperSTT(BatchSTT):
         language: str,
         download_root: str,
         partials: PartialConfig | None = None,
+        vad_filter: bool = True,
     ) -> None:
         super().__init__(partials)
         self._model = WhisperModel(
             model_size, device=device, compute_type=compute_type, download_root=download_root
         )
         self._language = language
+        self._vad_filter = vad_filter
 
     def transcribe(self, pcm: bytes, *, fast: bool = False) -> str:
         audio = pcm16_to_float32(pcm)
         if audio.size == 0:
             return ""
         segments, _ = self._model.transcribe(
-            audio, language=self._language, beam_size=1 if fast else 5
+            audio,
+            language=self._language,
+            beam_size=1 if fast else 5,
+            # Whisper invents text ("Thank you.") on non-speech audio. vad_filter cuts
+            # non-speech parts before decoding (second Silero pass, server side).
+            vad_filter=self._vad_filter,
+            condition_on_previous_text=False,  # avoids repetition/hallucination loops
         )
         return " ".join(segment.text.strip() for segment in segments).strip()

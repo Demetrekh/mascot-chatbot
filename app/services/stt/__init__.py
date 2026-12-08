@@ -27,6 +27,7 @@ def get_stt() -> STT:
                 language=cfg.language,
                 download_root=cfg.whisper_download_root,
                 partials=partials,
+                vad_filter=cfg.whisper_vad_filter,
             )
         case STTProvider.VOSK:
             from app.services.stt.vosk_stt import VoskSTT

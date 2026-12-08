@@ -29,6 +29,10 @@ class STTSettings(BaseModel):
     whisper_device: str = "auto"  # auto | cpu | cuda
     whisper_compute_type: str = "default"  # default | int8 | float16 ...
     whisper_download_root: str = "models/whisper"
+    whisper_vad_filter: bool = True  # STT_WHISPER_VAD_FILTER: cut non-speech before decoding
+
+    # STT_DROP_HALLUCINATIONS: ignore final transcripts like "Thank you." that STT invents on noise
+    drop_hallucinations: bool = True
 
     vosk_model_path: str = "models/vosk-model-small-en-us-0.15"
 

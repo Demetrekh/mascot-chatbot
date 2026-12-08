@@ -18,7 +18,8 @@ Protocol
     binary                                        TTS audio chunk (planned)
     {"type": "turn_end"}                          reply finished (not sent after an interrupt)
     {"type": "error", "message": str}
-Audio arriving without speech_start implicitly starts an utterance. A new speech_end while a
+Final transcripts that are noise/hallucinations ("Thank you.") are sent as text="" with no reply
+(STT_DROP_HALLUCINATIONS). Audio arriving without speech_start implicitly starts an utterance. A new speech_end while a
 reply is still running replaces that reply.
 """
 
@@ -32,9 +33,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
-from app.config import STT_SAMPLE_RATE
+from app.config import STT_SAMPLE_RATE, settings
 from app.services.llm import Emotion, get_agent, split_emotion, stream_reply
 from app.services.stt import STT, STTSession, get_stt
+from app.services.stt.filters import is_noise_transcript
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +125,9 @@ async def talk(
                         time.perf_counter() - started,
                         audio_bytes / (STT_SAMPLE_RATE * 2),
                     )
+                    if text and settings.stt.drop_hallucinations and is_noise_transcript(text):
+                        logger.info("dropped noise transcript: %r", text)
+                        text = ""  # client clears its live line; no LLM call
                     await ws.send_json({"type": "transcript", "text": text, "final": True})
                     if not text:
                         await ws.send_json({"type": "turn_end"})

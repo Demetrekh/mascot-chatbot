@@ -9,7 +9,9 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   client sends speech_start / audio chunks / speech_end (or speech_cancel) / interrupt; server streams transcript,
   emotion, reply text, TTS audio (planned), turn_end. Reply runs as a task; `interrupt` cancels it.
 - **VAD**: Silero in the browser (`@ricky0123/vad-web`), built by a teammate; streams speech to `/talk`.
-  Input audio contract: PCM16, 16 kHz, mono.
+  Input audio contract: PCM16, 16 kHz, mono. Turn-taking = Silero probability **+ loudness gate**
+  (adaptive noise floor + margin) in `processFrame()`, so distant voices don't trigger; needs AGC off.
+  Server drops hallucinated transcripts ("Thank you.") via `app/services/stt/filters.py`.
 - **STT**: switchable via `STT_PROVIDER` in `.env` (`app/config.py`, `app/services/stt/`): `faster_whisper`
   (default, transcribes on speech_end) or `vosk` (streaming partials). Both free/local; models live in `models/`.
   Batch providers can emit partials (`STT_PARTIALS=true`: background re-transcription, fast mode).
