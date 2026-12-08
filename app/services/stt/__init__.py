@@ -1,0 +1,29 @@
+from functools import lru_cache
+
+from app.config import STT_SAMPLE_RATE, STTProvider, settings
+from app.services.stt.base import STT, STTSession
+
+__all__ = ["STT", "STTSession", "get_stt"]
+
+
+@lru_cache
+def get_stt() -> STT:
+    """Return the configured STT provider (loaded once). Imports are lazy so unused providers
+    don't need their packages or models."""
+    cfg = settings.stt
+    match cfg.provider:
+        case STTProvider.FASTER_WHISPER:
+            from app.services.stt.whisper_stt import FasterWhisperSTT
+
+            return FasterWhisperSTT(
+                model_size=cfg.whisper_model,
+                device=cfg.whisper_device,
+                compute_type=cfg.whisper_compute_type,
+                language=cfg.language,
+                download_root=cfg.whisper_download_root,
+            )
+        case STTProvider.VOSK:
+            from app.services.stt.vosk_stt import VoskSTT
+
+            return VoskSTT(model_path=cfg.vosk_model_path, sample_rate=STT_SAMPLE_RATE)
+    raise ValueError(f"Unknown STT provider: {cfg.provider}")
