@@ -1,23 +1,20 @@
-from pydantic import Field
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Audio format the client (browser VAD) sends to /talk: PCM16, mono.
 STT_SAMPLE_RATE = 16_000
 
 
-class STTProvider(BaseSettings):
-    stt_provider: str = Field(alias="stt_provider")
-    # FASTER_WHISPER = "faster_whisper"  buffers the utterance, transcribes on speech_end
-    # VOSK = "vosk"  true streaming, partial transcripts while the user speaks
+class STTProvider(StrEnum):
+    FASTER_WHISPER = "faster_whisper"  # buffers the utterance, transcribes on speech_end
+    VOSK = "vosk"  # true streaming, partial transcripts while the user speaks
 
 
-class Settings(BaseSettings):
-    """Values come from environment variables / .env (case-insensitive), e.g. STT_PROVIDER=vosk."""
-
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
-
-    stt_provider: STTProvider = Field(default_factory=STTProvider)
-    stt_language: str = "en"
+class STTSettings(BaseModel):
+    provider: STTProvider = STTProvider.FASTER_WHISPER
+    language: str = "en"
 
     whisper_model: str = "small"  # tiny | base | small | medium | large-v3 ...
     whisper_device: str = "auto"  # auto | cpu | cuda
@@ -25,6 +22,24 @@ class Settings(BaseSettings):
     whisper_download_root: str = "models/whisper"
 
     vosk_model_path: str = "models/vosk-model-small-en-us-0.15"
+
+
+class Settings(BaseSettings):
+    """Read from environment variables / .env (case-insensitive).
+
+    Nested groups use `<GROUP>_<FIELD>`, split on the first underscore only:
+      STT_PROVIDER=vosk            -> settings.stt.provider
+      STT_WHISPER_MODEL=base       -> settings.stt.whisper_model
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_nested_delimiter="_",
+        env_nested_max_split=1,
+        extra="ignore",
+    )
+
+    stt: STTSettings = Field(default_factory=STTSettings)
 
 
 settings = Settings()
