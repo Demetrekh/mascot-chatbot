@@ -91,6 +91,11 @@
        {"type": "turn_end"}
    */
    const WS_URL = "ws://localhost:8000/talk";
+   // Where vad-web loads its worklet + Silero .onnx model, and onnxruntime its .wasm files.
+   // Must match the versions in the <script> tags above. Set explicitly: otherwise they may be
+   // requested from our own server ("/") and 404.
+   const VAD_ASSET_PATH = "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.31/dist/";
+   const ORT_WASM_PATH  = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/";
    const statusEl     = document.getElementById("status");
    const transcriptEl = document.getElementById("transcript-box");
    const mascotEl     = document.getElementById("mascot-area");
@@ -203,17 +208,18 @@
    }
    // ── VAD + streaming mic capture ─────────────────────────────────
    async function startVAD() {
-     // 1. Get mic stream
-     const micStream = await navigator.mediaDevices.getUserMedia({
-       audio: {
-         channelCount: 1,
-         echoCancellation: true,
-         noiseSuppression: true,
-       }
-     });
-     // 2. VAD: captures the mic stream, resamples to 16 kHz, emits 512-sample frames.
+     // VAD: captures the mic stream, resamples to 16 kHz, emits 512-sample frames.
      vadInstance = await vad.MicVAD.new({
-       stream: micStream,
+       baseAssetPath: VAD_ASSET_PATH,
+       onnxWASMBasePath: ORT_WASM_PATH,
+       // vad-web >= 0.0.31 takes the mic via getStream (a `stream` option is silently ignored).
+       getStream: () => navigator.mediaDevices.getUserMedia({
+         audio: {
+           channelCount: 1,
+           echoCancellation: true,
+           noiseSuppression: true,
+         }
+       }),
        // Silence needed before onSpeechEnd fires. Library default is 1400 ms, which delays
        // every reply. Lower = faster replies but may cut you off in mid-sentence pauses.
        redemptionMs: 500,
@@ -227,6 +233,7 @@
            if (preRoll.length > PREROLL_FRAMES) preRoll.shift();
          }
        },
+       // First frame above the speech threshold: start streaming right away (low latency).
        onSpeechStart: () => {
          setStatus("Hearing you...");
          if (ws && ws.readyState === WebSocket.OPEN) {
@@ -236,7 +243,10 @@
          }
          preRoll.length = 0;
          isSpeaking = true;
-         // Barge-in: if bot is talking, stop playback and interrupt
+       },
+       // Speech confirmed (lasted >= minSpeechMs): only now barge in, so a cough or click
+       // that ends up as a misfire doesn't cut the mascot off.
+       onSpeechRealStart: () => {
          if (isPlaying) {
            stopPlayback();
            if (ws && ws.readyState === WebSocket.OPEN) {

@@ -1,7 +1,8 @@
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi.staticfiles import StaticFiles
+
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app.routers import talk
 from app.services.stt import get_stt
@@ -18,9 +19,10 @@ app = FastAPI(lifespan=lifespan)
 app.include_router(talk.router)
 
 
-@app.get("/")
-async def root():
-    return {"message": "Welcome to mascot-chatbot"}
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
 
 
+# Mounted last so API routes take priority; "/" serves frontend/index.html.
 app.mount("/", StaticFiles(directory="frontend", html=True), name="frontend")
