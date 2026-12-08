@@ -6,8 +6,8 @@ Real-time talking mascot. Goal of this MVP: validate the pipeline and **voice �
 Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) → browser → Rive avatar
 
 - **Backend (Python, `app/`)**: FastAPI. Single WebSocket `/talk` (`app/routers/talk.py`, protocol in its docstring):
-  client sends speech_start / audio chunks / speech_end (or speech_cancel) + control JSON; server streams transcript, emotion,
-  TTS audio (per sentence), turn_end.
+  client sends speech_start / audio chunks / speech_end (or speech_cancel) / interrupt; server streams transcript,
+  emotion, reply text, TTS audio (planned), turn_end. Reply runs as a task; `interrupt` cancels it.
 - **VAD**: Silero in the browser (`@ricky0123/vad-web`), built by a teammate; streams speech to `/talk`.
   Input audio contract: PCM16, 16 kHz, mono.
 - **STT**: switchable via `STT_PROVIDER` in `.env` (`app/config.py`, `app/services/stt/`): `faster_whisper`
@@ -15,8 +15,10 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   Batch providers can emit partials (`STT_PARTIALS=true`: background re-transcription, fast mode).
   New provider: batch model → subclass `BatchSTT` (implement `transcribe`); streaming model → subclass
   `STT` + own `STTSession`. Then add an enum value + a case in `get_stt()`.
-- **LLM**: LangChain/LangGraph via OpenRouter (`ChatOpenRouter`, fallback `ChatOpenAI` with OpenRouter base_url).
-  Model returns reply text **and an emotion label** per turn.
+- **LLM** (`app/services/llm/`): `create_agent` + `ChatOpenRouter`, streamed with `stream_mode="messages"`
+  (model node only). Memory: `InMemorySaver`, one thread per WebSocket connection. Emotion = leading
+  `<emotion>X</emotion>` tag parsed from the stream (not structured output: that would block streaming).
+  Emotion set in `emotion.py` is a placeholder until the Rive state machine is designed.
 - **TTS**: Kokoro (cheap, local). Needs `espeak-ng` installed on the system.
 - **Memory/RAG**: Qdrant (`qdrant-client`).
 - **Frontend (`frontend/`, planned)**: Rive `.riv` avatar (`@rive-app/canvas`) + `wawa-lipsync` (npm).
@@ -42,7 +44,8 @@ sv, no, ko, hi. Keep this in mind when choosing STT/TTS models.
 - [x] .gitignore, pyproject.toml
 - [x] Backend WebSocket skeleton (`/talk`)
 - [x] Switchable STT (faster-whisper, vosk) wired into `/talk`
-- [ ] LLM → TTS streaming loop
+- [x] LLM agent streaming reply + emotion over `/talk`
+- [ ] Sentence splitter → TTS (switchable, like STT) → binary audio
 - [ ] Frontend Rive + wawa-lipsync
 - [ ] Emotion output → Rive inputs
 

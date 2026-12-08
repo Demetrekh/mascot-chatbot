@@ -34,8 +34,8 @@ class STTSettings(BaseModel):
 
 
 class OpenRouterSettings(BaseModel):
-    api_key: SecretStr  # OPENROUTER_API_KEY (required)
-
+    text_model: str = Field(default="deepseek/deepseek-v4.1-flash", alias="text_model")
+    api_key: SecretStr = Field(alias="openrouter_api_key") # OPENROUTER_API_KEY (required)o
 
 class QdrantSettings(BaseModel):
     host: str = "localhost"  # QDRANT_HOST
