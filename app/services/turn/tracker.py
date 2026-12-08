@@ -1,0 +1,68 @@
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+
+from app.services.turn.detector import TurnDetector
+
+logger = logging.getLogger(__name__)
+
+
+class TurnTracker:
+    """One per utterance. Cuts incoming audio into fixed windows (e.g. 2 s) on a queue, so no
+    audio is lost while the worker is busy. After each window the worker transcribes everything
+    heard so far (no words cut at window edges) and asks the detector whether the turn is
+    complete. On COMPLETE, `on_complete(text)` is awaited once and the tracker stops.
+
+    Audio after the last full window stays in `_pending`; the VAD's speech_end path still
+    covers it if the detector never fires.
+    """
+
+    def __init__(
+        self,
+        transcribe: Callable[[bytes], Awaitable[str]],
+        detector: TurnDetector,
+        window_bytes: int,
+        on_complete: Callable[[str], Awaitable[None]],
+    ) -> None:
+        self._transcribe = transcribe
+        self._detector = detector
+        self._window = window_bytes
+        self._on_complete = on_complete
+        self._queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self._pending = bytearray()
+        self._heard = bytearray()
+        self._done = False
+        self._worker = asyncio.create_task(self._run())
+
+    def add(self, chunk: bytes) -> None:
+        if self._done:
+            return
+        self._pending.extend(chunk)
+        while len(self._pending) >= self._window:
+            self._queue.put_nowait(bytes(self._pending[: self._window]))
+            del self._pending[: self._window]
+
+    def close(self) -> None:
+        self._done = True
+        if not self._worker.done():
+            self._worker.cancel()
+
+    async def _run(self) -> None:
+        last_text = ""
+        try:
+            while True:
+                self._heard.extend(await self._queue.get())
+                while not self._queue.empty():  # catch up on windows queued while busy
+                    self._heard.extend(self._queue.get_nowait())
+                text = await self._transcribe(bytes(self._heard))
+                if not text or text == last_text:
+                    continue
+                last_text = text
+                if await self._detector.is_complete(text):
+                    self._done = True
+                    await self._on_complete(text)
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("turn detection failed; falling back to VAD speech_end")

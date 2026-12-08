@@ -22,6 +22,10 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   `<emotion>X</emotion>` tag parsed from the stream (not structured output: that would block streaming).
   Emotion set in `emotion.py` is a placeholder until the Rive state machine is designed.
   `LLM_PROVIDER=echo`: offline stand-in (streams "You said: …", cycles emotions) for frontend testing.
+- **Turn detection** (`app/services/turn/`, `TURN_DETECTOR=true`): during speech, audio is queued in
+  `TURN_WINDOW_MS` windows (no loss); after each, the utterance so far is transcribed and the
+  detect_sentence agent (`create_agent` + `ChatOpenRouter`, streamed, decides on first token) says
+  COMPLETE/INCOMPLETE. COMPLETE → `turn_detected` + reply before VAD speech_end. Echo → heuristic.
 - **TTS**: Kokoro (cheap, local). Needs `espeak-ng` installed on the system.
 - **Memory/RAG**: Qdrant (`qdrant-client`).
 - **Frontend (`frontend/`, planned)**: Rive `.riv` avatar (`@rive-app/canvas`) + `wawa-lipsync` (npm).

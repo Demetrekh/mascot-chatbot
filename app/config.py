@@ -52,6 +52,14 @@ class OpenRouterSettings(BaseModel):
     api_key: SecretStr | None = None  # OPENROUTER_API_KEY (required when LLM_PROVIDER=openrouter)
 
 
+class TurnSettings(BaseModel):
+    # TURN_DETECTOR: while the user speaks, an LLM decides whether the sentence is complete,
+    # so the reply can start before the VAD's speech_end.
+    detector: bool = False
+    window_ms: int = 2000  # TURN_WINDOW_MS: audio per window; checked after each window
+    model: str = ""  # TURN_MODEL: OpenRouter model for the detector; empty = OPENROUTER_TEXT_MODEL
+
+
 class QdrantSettings(BaseModel):
     host: str = "localhost"  # QDRANT_HOST
     api_key: SecretStr | None = None  # QDRANT_API_KEY (not needed for local Qdrant)
@@ -64,6 +72,7 @@ class Settings(BaseSettings):
       STT_PROVIDER=vosk            -> settings.stt.provider
       STT_WHISPER_MODEL=base       -> settings.stt.whisper_model
       LLM_PROVIDER=echo            -> settings.llm.provider
+      TURN_DETECTOR=true           -> settings.turn.detector
       OPENROUTER_API_KEY=...       -> settings.openrouter.api_key
       QDRANT_HOST=...              -> settings.qdrant.host
     """
@@ -78,6 +87,7 @@ class Settings(BaseSettings):
     stt: STTSettings = Field(default_factory=STTSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     openrouter: OpenRouterSettings = Field(default_factory=OpenRouterSettings)
+    turn: TurnSettings = Field(default_factory=TurnSettings)
     qdrant: QdrantSettings = Field(default_factory=QdrantSettings)
 
 
