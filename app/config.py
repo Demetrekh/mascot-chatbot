@@ -27,7 +27,11 @@ class STTSettings(BaseModel):
 
     whisper_model: str = "small"  # tiny | base | small | medium | large-v3 ...
     whisper_device: str = "auto"  # auto | cpu | cuda
-    whisper_compute_type: str = "default"  # default | int8 | float16 ...
+    # STT_WHISPER_COMPUTE_TYPE: auto = fastest type for the device (int8 on CPU, ~2-4x faster
+    # than float32 "default"). Other: int8 | int8_float16 | float16 | float32 | default
+    whisper_compute_type: str = "auto"
+    whisper_beam_size: int = 1  # STT_WHISPER_BEAM_SIZE: final transcript; 1 = fastest, 5 = slower
+    whisper_cpu_threads: int = 0  # STT_WHISPER_CPU_THREADS: 0 = default (4); try physical cores
     whisper_download_root: str = "models/whisper"
     whisper_vad_filter: bool = True  # STT_WHISPER_VAD_FILTER: cut non-speech before decoding
 

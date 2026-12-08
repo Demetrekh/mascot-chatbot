@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 
 from app.services.turn.detector import TurnDetector
@@ -54,11 +55,21 @@ class TurnTracker:
                 self._heard.extend(await self._queue.get())
                 while not self._queue.empty():  # catch up on windows queued while busy
                     self._heard.extend(self._queue.get_nowait())
+                t0 = time.perf_counter()
                 text = await self._transcribe(bytes(self._heard))
+                t1 = time.perf_counter()
                 if not text or text == last_text:
                     continue
                 last_text = text
-                if await self._detector.is_complete(text):
+                complete = await self._detector.is_complete(text)
+                logger.info(
+                    "turn check: transcribe %.2f s, detector %.2f s -> %s (%r)",
+                    t1 - t0,
+                    time.perf_counter() - t1,
+                    "COMPLETE" if complete else "incomplete",
+                    text[:60],
+                )
+                if complete:
                     self._done = True
                     await self._on_complete(text)
                     return

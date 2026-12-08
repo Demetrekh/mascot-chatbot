@@ -175,6 +175,7 @@ async def talk(
                         continue
                     ending, session = session, None
                     close_tracker()
+                    logger.info("speech_end received (%.1f s of audio)", audio_bytes / 32_000)
                     started = time.perf_counter()
                     text = await ending.finish()
                     logger.info(
