@@ -1,0 +1,46 @@
+import asyncio
+import logging
+import time
+
+from app.services.stt.base import STT, BatchSTT, STTSession
+
+logger = logging.getLogger(__name__)
+
+
+class HybridSTT(STT):
+    """Streaming model for live partials (and turn checks) while the user speaks, a batch model
+    for the final transcript: e.g. Vosk (fast, light, weaker) + Whisper (slower, accurate).
+
+    The final model gets the conversation context as prompt; the live model only shows progress.
+    """
+
+    def __init__(self, live: STT, final: BatchSTT) -> None:
+        self._live = live
+        self._final = final
+
+    def create_session(self, context: str = "") -> STTSession:
+        return _HybridSession(self._live.create_session(), self._final, context)
+
+
+class _HybridSession(STTSession):
+    def __init__(self, live: STTSession, final: BatchSTT, context: str) -> None:
+        self._live = live
+        self._final = final
+        self._context = context
+        self._buffer = bytearray()
+
+    async def feed(self, chunk: bytes) -> str | None:
+        self._buffer.extend(chunk)
+        return await self._live.feed(chunk)
+
+    async def finish(self) -> str:
+        live_text = await self._live.finish()  # cheap; frees the live recognizer
+        started = time.perf_counter()
+        text = await asyncio.to_thread(self._final.run, bytes(self._buffer), prompt=self._context)
+        logger.info(
+            "hybrid STT: final %.2f s | live heard %r | final heard %r",
+            time.perf_counter() - started,
+            live_text,
+            text,
+        )
+        return text or ""

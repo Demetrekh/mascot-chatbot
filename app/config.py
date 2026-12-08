@@ -14,6 +14,8 @@ ENV_FILE = os.getenv("MASCOT_ENV_FILE", ".env") or None
 class STTProvider(StrEnum):
     FASTER_WHISPER = "faster_whisper"  # batch: transcribes on speech_end (optional partials)
     VOSK = "vosk"  # true streaming, partial transcripts while the user speaks
+    # Vosk for live partials/turn checks + faster-whisper (STT_WHISPER_MODEL) for the final text
+    HYBRID = "hybrid"
 
 
 class STTSettings(BaseModel):

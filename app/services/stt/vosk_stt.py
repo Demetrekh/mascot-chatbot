@@ -20,7 +20,7 @@ class VoskSTT(STT):
         self._model = Model(model_path)
         self._sample_rate = sample_rate
 
-    def create_session(self) -> STTSession:
+    def create_session(self, context: str = "") -> STTSession:  # no prompting in Vosk
         return _VoskSession(KaldiRecognizer(self._model, self._sample_rate))
 
 

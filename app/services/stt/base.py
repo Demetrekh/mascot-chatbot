@@ -38,7 +38,9 @@ class STT(ABC):
     """A loaded STT model. Shared across connections; each utterance gets its own session."""
 
     @abstractmethod
-    def create_session(self) -> STTSession: ...
+    def create_session(self, context: str = "") -> STTSession:
+        """`context`: recent conversation text (the bot's last reply). Providers that support
+        prompting use it to bias recognition toward expected words; others ignore it."""
 
 
 @dataclass(frozen=True)
@@ -61,12 +63,18 @@ class BatchSTT(STT):
         self._lock = threading.Lock()
 
     @abstractmethod
-    def transcribe(self, pcm: bytes, *, fast: bool = False) -> str:
+    def transcribe(self, pcm: bytes, *, fast: bool = False, prompt: str = "") -> str:
         """Transcribe audio. Blocking; runs in a worker thread.
-        fast=True is used for partials: trade accuracy for speed."""
+        fast=True is used for partials: trade accuracy for speed.
+        prompt: preceding conversation text to bias recognition (empty = none)."""
 
     def run(
-        self, pcm: bytes, *, fast: bool = False, wanted: Callable[[], bool] | None = None
+        self,
+        pcm: bytes,
+        *,
+        fast: bool = False,
+        wanted: Callable[[], bool] | None = None,
+        prompt: str = "",
     ) -> str | None:
         """`transcribe` under the model lock. Blocking; call via asyncio.to_thread.
 
@@ -76,10 +84,10 @@ class BatchSTT(STT):
         with self._lock:
             if wanted is not None and not wanted():
                 return None
-            return self.transcribe(pcm, fast=fast)
+            return self.transcribe(pcm, fast=fast, prompt=prompt)
 
-    def create_session(self) -> STTSession:
-        return _BatchSession(self)
+    def create_session(self, context: str = "") -> STTSession:
+        return _BatchSession(self, context)
 
 
 def _log_partial_failure(task: asyncio.Task) -> None:
@@ -88,8 +96,9 @@ def _log_partial_failure(task: asyncio.Task) -> None:
 
 
 class _BatchSession(STTSession):
-    def __init__(self, stt: BatchSTT) -> None:
+    def __init__(self, stt: BatchSTT, context: str = "") -> None:
         self._stt = stt
+        self._context = context  # prompt for the final transcript only
         self._buffer = bytearray()
         self._task: asyncio.Task[str | None] | None = None
         self._finished = False
@@ -126,4 +135,6 @@ class _BatchSession(STTSession):
         # A running partial is ignored (its result is dropped); one not started yet is skipped.
         self._finished = True
         self._task = None
-        return await asyncio.to_thread(self._stt.run, bytes(self._buffer)) or ""
+        return (
+            await asyncio.to_thread(self._stt.run, bytes(self._buffer), prompt=self._context) or ""
+        )

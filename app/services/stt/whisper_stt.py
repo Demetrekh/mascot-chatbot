@@ -14,6 +14,18 @@ def pcm16_to_float32(pcm: bytes) -> np.ndarray:
     return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
 
+# Whisper only uses the last ~224 prompt tokens; keep the end of the text (most relevant).
+PROMPT_MAX_CHARS = 400
+
+
+def _prompt_tail(prompt: str) -> str:
+    prompt = " ".join(prompt.split())
+    if len(prompt) <= PROMPT_MAX_CHARS:
+        return prompt
+    cut = prompt[-PROMPT_MAX_CHARS:]
+    return cut[cut.find(" ") + 1 :]  # don't start mid-word
+
+
 class FasterWhisperSTT(BatchSTT):
     """Not streaming: the utterance is buffered and transcribed on speech_end."""
 
@@ -66,12 +78,12 @@ class FasterWhisperSTT(BatchSTT):
         list(segments)  # segments are lazy; consume to actually run the model
         logger.info("faster-whisper warmed up in %.2f s", time.perf_counter() - started)
 
-    def transcribe(self, pcm: bytes, *, fast: bool = False) -> str:
+    def transcribe(self, pcm: bytes, *, fast: bool = False, prompt: str = "") -> str:
         audio = pcm16_to_float32(pcm)
         if audio.size == 0:
             return ""
         started = time.perf_counter()
-        text = self._decode(audio, fast)
+        text = self._decode(audio, fast, prompt)
         logger.info(
             "whisper %s: %.2f s for %.1f s of audio -> %r",
             "fast " if fast else "final",
@@ -81,7 +93,7 @@ class FasterWhisperSTT(BatchSTT):
         )
         return text
 
-    def _decode(self, audio: np.ndarray, fast: bool) -> str:
+    def _decode(self, audio: np.ndarray, fast: bool, prompt: str = "") -> str:
         segments, _ = self._model.transcribe(
             audio,
             language=self._language,
@@ -94,5 +106,8 @@ class FasterWhisperSTT(BatchSTT):
             # non-speech parts before decoding (second Silero pass, server side).
             vad_filter=self._vad_filter,
             condition_on_previous_text=False,  # avoids repetition/hallucination loops
+            # Context (the bot's last reply): biases decoding toward words that fit the
+            # conversation, e.g. "capital of Georgia" over "month or of Georgia".
+            initial_prompt=_prompt_tail(prompt) or None,
         )
         return " ".join(segment.text.strip() for segment in segments).strip()

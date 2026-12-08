@@ -131,6 +131,10 @@
             cursor: pointer;
         }
 
+        button.stop {
+            background: #455a64;
+        }
+
         button:disabled {
             opacity: 0.4;
             cursor: default;
@@ -291,7 +295,7 @@
         clearTimeout(maxUtteranceTimer);
         maxUtteranceTimer = null;
         clearPartial();
-        setStatus("Listening...");
+        setStatus(listening ? "Listening..." : "Stopped");
         if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({type: "speech_cancel"}));
         }
@@ -488,7 +492,7 @@
         ws = new WebSocket(WS_URL);
         ws.binaryType = "arraybuffer";
         ws.onopen = () => {
-            setStatus("Connected - listening...");
+            setStatus(listening ? "Connected - listening..." : "Connected");
             mascotEl.className = "listening";
         };
         ws.onerror = (err) => {
@@ -569,7 +573,7 @@
                         break;
                     case "turn_end":
                         dropAudio = false;
-                        setStatus("Listening...");
+                        setStatus(listening ? "Listening..." : "Stopped");
                         break;
                 }
             }
@@ -608,18 +612,54 @@
         vadInstance.start();
     }
 
-    // ── Boot ────────────────────────────────────────────────────────
+    // ── Start / Stop ────────────────────────────────────────────────
+    // The WebSocket stays connected and the VAD model stays loaded, so Start after Stop is instant.
+    let listening = false;
+
+    async function startListening() {
+        await playbackCtx.resume();
+        if (!ws || ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) {
+            connectWS();
+        }
+        if (!vadInstance) {
+            setStatus("Loading VAD model...");
+            await startVAD();
+        } else {
+            vadInstance.start();
+        }
+        dropAudio = false;
+        listening = true;
+        setStatus("Listening...");
+        mascotEl.className = "listening";
+    }
+
+    function stopListening() {
+        listening = false;
+        if (vadInstance) vadInstance.pause();   // no more frames -> nothing is sent
+        if (isSpeaking) cancelUtterance();      // drop the half-said utterance on the server
+        preRoll.length = 0;
+        stopPlayback();
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({type: "interrupt"}));   // cancel a reply in progress
+        }
+        setStatus("Stopped");
+        mascotEl.className = "";
+    }
+
+    function updateButton() {
+        startBtn.textContent = listening ? "Stop" : "Start";
+        startBtn.classList.toggle("stop", listening);
+    }
+
     startBtn.addEventListener("click", async () => {
         startBtn.disabled = true;
-        setStatus("Loading VAD model...");
         try {
-            await playbackCtx.resume();
-            connectWS();
-            await startVAD();
-            setStatus("Listening...");
+            if (listening) stopListening(); else await startListening();
         } catch (err) {
             setStatus(`Error: ${err.message}`);
             console.error(err);
+        } finally {
+            updateButton();
             startBtn.disabled = false;
         }
     });
