@@ -54,6 +54,11 @@ class LLMSettings(BaseModel):
 class OpenRouterSettings(BaseModel):
     text_model: str = "deepseek/deepseek-v4.1-flash"  # OPENROUTER_TEXT_MODEL
     api_key: SecretStr | None = None  # OPENROUTER_API_KEY (required when LLM_PROVIDER=openrouter)
+    # OPENROUTER_PROVIDER_SORT: latency | throughput | price; empty = OpenRouter's default routing
+    provider_sort: str | None = None
+    # OPENROUTER_REASONING_EFFORT: none = no "thinking" before the first token (fastest).
+    # minimal | low | medium | high | xhigh; empty = the model's default
+    reasoning_effort: str = "none"
 
 
 class TurnSettings(BaseModel):
@@ -62,6 +67,10 @@ class TurnSettings(BaseModel):
     detector: bool = False
     window_ms: int = 2000  # TURN_WINDOW_MS: audio per window; checked after each window
     model: str = ""  # TURN_MODEL: OpenRouter model for the detector; empty = OPENROUTER_TEXT_MODEL
+    # TURN_HOLD_MS: after speech_end the reply starts at once, but if the detector finds the
+    # sentence incomplete ("can you tell me"), the reply is shown only after this much silence;
+    # if the user continues meanwhile, both parts are answered as one. 0 = off.
+    hold_ms: int = 1200
 
 
 class QdrantSettings(BaseModel):

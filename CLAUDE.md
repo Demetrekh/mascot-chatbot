@@ -30,6 +30,9 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   COMPLETE/INCOMPLETE. COMPLETE → `turn_detected` + reply before VAD speech_end. Echo → heuristic.
   Batch STT decodes one at a time (`BatchSTT.run` lock; stale jobs skipped); on speech_end a turn
   check covering the audio is reused. Utterances finalize in background tasks, in order.
+  Hold + merge (`TURN_HOLD_MS`): reply LLM starts at once, but output waits if the detector says
+  INCOMPLETE; speech before it's shown pauses it, and the continuation replaces it (memory keeps
+  part 1). LLM latency: `OPENROUTER_REASONING_EFFORT` (default none), `OPENROUTER_PROVIDER_SORT`.
 - **TTS**: Kokoro (cheap, local). Needs `espeak-ng` installed on the system.
 - **Memory/RAG**: Qdrant (`qdrant-client`).
 - **Frontend (`frontend/`, planned)**: Rive `.riv` avatar (`@rive-app/canvas`) + `wawa-lipsync` (npm).

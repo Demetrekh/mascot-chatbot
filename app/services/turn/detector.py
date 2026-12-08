@@ -7,9 +7,9 @@ from typing import Any, Protocol
 
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessageChunk
-from langchain_openrouter import ChatOpenRouter
 
 from app.config import LLMProvider, LLMSettings, OpenRouterSettings, TurnSettings, settings
+from app.services.llm.agent import openrouter_llm
 
 DETECT_SENTENCE_PROMPT = """You are an end-of-turn detector for a voice assistant (a friendly mascot).
 You receive a live speech-to-text transcript of what the user has said SO FAR. The user may still
@@ -96,19 +96,16 @@ class HeuristicTurnDetector:
 def build_turn_detector(
     turn_cfg: TurnSettings, llm_cfg: LLMSettings, openrouter_cfg: OpenRouterSettings
 ) -> TurnDetector | None:
-    if not turn_cfg.detector:
+    """Used while speaking (TURN_DETECTOR) and after speech_end (TURN_HOLD_MS > 0)."""
+    if not turn_cfg.detector and turn_cfg.hold_ms <= 0:
         return None
     if llm_cfg.provider == LLMProvider.ECHO:
         return HeuristicTurnDetector()
-    if openrouter_cfg.api_key is None:
-        raise ValueError(
-            "OPENROUTER_API_KEY is not set (required for TURN_DETECTOR with openrouter)"
-        )
-    llm = ChatOpenRouter(
-        model=turn_cfg.model or openrouter_cfg.text_model,
-        api_key=openrouter_cfg.api_key,
+    llm = openrouter_llm(
+        openrouter_cfg,
+        turn_cfg.model or None,
         temperature=0,
-        max_tokens=5,  # one word; use a non-reasoning model for TURN_MODEL
+        max_tokens=5,  # one word; needs reasoning off (OPENROUTER_REASONING_EFFORT=none)
     )
     agent = create_agent(model=llm, tools=[], system_prompt=DETECT_SENTENCE_PROMPT)
     return LLMTurnDetector(agent)

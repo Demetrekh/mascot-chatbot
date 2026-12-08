@@ -29,6 +29,12 @@ Final transcripts that are noise/hallucinations ("Thank you.") are sent as text=
 (also audio that keeps coming after turn_detected). A new final transcript while a reply is
 still running replaces that reply. Utterances are transcribed in the background (audio keeps
 flowing); their transcripts and replies still go out in utterance order.
+
+Hold + merge (TURN_HOLD_MS): the reply starts right after the final transcript, but if the
+detector finds the sentence incomplete ("can you tell me"), its output is held back for up to
+TURN_HOLD_MS. If the user starts speaking again before the reply is shown, it stays paused; the
+next final transcript then replaces it, and the model answers both parts as one question
+(speech_cancel or an empty transcript release the paused reply instead).
 """
 
 import asyncio
@@ -37,7 +43,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
@@ -53,27 +59,41 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["talk"])
 
 
-async def _reply(ws: WebSocket, agent: Any, text: str, thread_id: str) -> None:
-    """Stream one reply to the client. Cancelled on interrupt."""
+async def _reply(
+    ws: WebSocket, agent: Any, text: str, thread_id: str, release: asyncio.Event
+) -> None:
+    """Stream one reply to the client. Cancelled on interrupt.
 
-    async def without_heard() -> AsyncIterator[str]:
+    The LLM starts at once, but nothing is sent before `release` is set (see TURN_HOLD_MS):
+    the stream just pauses. Cancelling a reply that was never released leaves only the user's
+    message in the conversation memory (the unseen answer is not saved), so a continuation
+    is answered together with it.
+    """
+
+    async def send(msg: dict) -> None:
+        if not release.is_set():
+            await release.wait()
+        await ws.send_json(msg)
+
+    async def without_heard(raw: AsyncIterator[str]) -> AsyncIterator[str]:
         """Send the LLM's corrected transcript (if it changed anything), pass on the rest."""
-        async for item in split_heard(stream_reply(agent, text, thread_id)):
+        async for item in split_heard(raw):
             if not isinstance(item, Heard):
                 yield item
             elif item and item != text.strip():
-                await ws.send_json({"type": "transcript_corrected", "text": str(item)})
+                await send({"type": "transcript_corrected", "text": str(item)})
 
     try:
         parts: list[str] = []
-        async for item in split_emotion(without_heard()):
-            if isinstance(item, Emotion):
-                await ws.send_json({"type": "emotion", "value": item.value})
-            else:
-                parts.append(item)
-                await ws.send_json({"type": "reply", "text": item, "final": False})
-                # TODO: sentence splitter -> TTS -> binary audio
-        await ws.send_json({"type": "reply", "text": "".join(parts), "final": True})
+        async with aclosing(stream_reply(agent, text, thread_id)) as raw:
+            async for item in split_emotion(without_heard(raw)):
+                if isinstance(item, Emotion):
+                    await send({"type": "emotion", "value": item.value})
+                else:
+                    parts.append(item)
+                    await send({"type": "reply", "text": item, "final": False})
+                    # TODO: sentence splitter -> TTS -> binary audio
+        await send({"type": "reply", "text": "".join(parts), "final": True})
         await ws.send_json({"type": "turn_end"})
     except asyncio.CancelledError:
         raise
@@ -87,6 +107,38 @@ async def _reply(ws: WebSocket, agent: Any, text: str, thread_id: str) -> None:
 # On speech_end, a turn-check transcription missing at most this much audio at the end is reused
 # instead of decoding again. ~ the VAD's trailing silence (REDEMPTION_MS 300) plus margin.
 REUSE_MAX_MISSING_MS = 400
+# Max wait for the "is the sentence complete?" answer after speech_end; slower = treat as complete.
+HOLD_DETECTOR_TIMEOUT_S = 1.0
+
+
+class _Reply:
+    """A running reply; its output is sent once `release` is set (at once, or after a hold)."""
+
+    def __init__(self, text: str, task: asyncio.Task, release: asyncio.Event) -> None:
+        self.text = text
+        self.task = task
+        self.release = release
+        self.hold: asyncio.Task | None = None  # decides when to release
+        self.paused = False  # user spoke again before release: maybe a continuation
+
+    @property
+    def shown(self) -> bool:
+        return self.release.is_set()
+
+    def pause(self) -> None:
+        self.paused = True
+        if self.hold is not None:
+            self.hold.cancel()
+
+    def resume(self) -> None:
+        self.paused = False
+        self.release.set()
+
+    def cancel(self) -> None:
+        if self.hold is not None:
+            self.hold.cancel()
+        if not self.task.done():
+            self.task.cancel()
 
 
 @router.websocket("/talk")
@@ -102,7 +154,8 @@ async def talk(
     tracker: TurnTracker | None = None
     last_partial = ""
     audio_bytes = 0  # received in the current utterance
-    reply_task: asyncio.Task | None = None
+    reply: _Reply | None = None
+    hold_s = settings.turn.hold_ms / 1000
     # Utterances being finalized (transcribe -> transcript -> reply), in order. Run as tasks so
     # the receive loop keeps reading audio while Whisper works.
     final_tasks: set[asyncio.Task] = set()
@@ -111,23 +164,62 @@ async def talk(
     reuse_tolerance = REUSE_MAX_MISSING_MS * STT_SAMPLE_RATE * 2 // 1000
 
     def cancel_reply() -> None:
-        nonlocal reply_task
-        if reply_task is not None and not reply_task.done():
-            reply_task.cancel()
-        reply_task = None
+        nonlocal reply
+        if reply is not None:
+            reply.cancel()
+        reply = None
+
+    async def hold_if_incomplete(held: _Reply) -> None:
+        """Release at once if the sentence is complete; otherwise after TURN_HOLD_MS."""
+        try:
+            complete = await asyncio.wait_for(
+                detector.is_complete(held.text), HOLD_DETECTOR_TIMEOUT_S
+            )
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            logger.warning(
+                "hold check slower than %.1f s; releasing reply", HOLD_DETECTOR_TIMEOUT_S
+            )
+            complete = True
+        except Exception:  # failing detector: don't hold the reply back
+            logger.exception("hold check failed; releasing reply")
+            complete = True
+        if not complete:
+            logger.info("holding reply up to %.1f s: %r looks incomplete", hold_s, held.text)
+            await asyncio.sleep(hold_s)
+        held.release.set()
+
+    def start_reply(text: str) -> None:
+        nonlocal reply
+        cancel_reply()
+        release = asyncio.Event()
+        task = asyncio.create_task(_reply(ws, agent, text, thread_id, release))
+        reply = _Reply(text, task, release)
+        if session is not None:
+            reply.paused = True  # the user is already speaking again (continuation?)
+        elif detector is not None and hold_s > 0:
+            reply.hold = asyncio.create_task(hold_if_incomplete(reply))
+        else:
+            release.set()
 
     async def finish_turn(text: str) -> None:
         """Final transcript -> client, then start the reply."""
-        nonlocal reply_task
         if text and settings.stt.drop_hallucinations and is_noise_transcript(text):
             logger.info("dropped noise transcript: %r", text)
             text = ""  # client clears its live line; no LLM call
         await ws.send_json({"type": "transcript", "text": text, "final": True})
+        paused = reply if reply is not None and reply.paused else None
         if not text:
+            if paused is not None:
+                paused.resume()  # it was noise, not a continuation: show the held reply
             await ws.send_json({"type": "turn_end"})
             return
-        cancel_reply()
-        reply_task = asyncio.create_task(_reply(ws, agent, text, thread_id))
+        if paused is not None:
+            # Continuation of the unfinished sentence: drop the unseen reply; the memory keeps
+            # the first part, so the model answers both parts as one question.
+            logger.info("continuation %r merged with %r", text, paused.text)
+        start_reply(text)
 
     def end_utterance(get_text: Callable[[], Awaitable[str]]) -> None:
         """Finalize an utterance in the background; results go out in utterance order."""
@@ -182,7 +274,9 @@ async def talk(
         nonlocal session, tracker, last_partial, audio_bytes
         close_tracker()
         session, last_partial, audio_bytes = stt.create_session(), "", 0
-        if detector is None:
+        if reply is not None and not reply.shown:
+            reply.pause()  # user speaks again before seeing the reply: maybe a continuation
+        if detector is None or not settings.turn.detector:
             return
         this_session = session
         started = time.perf_counter()
@@ -251,6 +345,8 @@ async def talk(
                 case "speech_cancel":
                     close_tracker()
                     session, last_partial = None, ""
+                    if reply is not None and reply.paused:
+                        reply.resume()  # misfire, not a continuation
                 case "interrupt":
                     cancel_reply()
                 case other:
