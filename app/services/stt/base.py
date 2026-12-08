@@ -10,7 +10,9 @@ All audio is PCM16, 16 kHz, mono.
 
 import asyncio
 import logging
+import threading
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.config import STT_SAMPLE_RATE
@@ -54,11 +56,27 @@ class BatchSTT(STT):
 
     def __init__(self, partials: PartialConfig | None = None) -> None:
         self.partials = partials
+        # One decode at a time: parallel decodes on the same CPU slow each other down, so the
+        # final transcript would compete with background runs (partials, turn checks).
+        self._lock = threading.Lock()
 
     @abstractmethod
     def transcribe(self, pcm: bytes, *, fast: bool = False) -> str:
         """Transcribe audio. Blocking; runs in a worker thread.
         fast=True is used for partials: trade accuracy for speed."""
+
+    def run(
+        self, pcm: bytes, *, fast: bool = False, wanted: Callable[[], bool] | None = None
+    ) -> str | None:
+        """`transcribe` under the model lock. Blocking; call via asyncio.to_thread.
+
+        `wanted` is checked once the lock is acquired: background jobs that became stale while
+        waiting (utterance already ended) return None instead of delaying the final transcript.
+        """
+        with self._lock:
+            if wanted is not None and not wanted():
+                return None
+            return self.transcribe(pcm, fast=fast)
 
     def create_session(self) -> STTSession:
         return _BatchSession(self)
@@ -73,7 +91,8 @@ class _BatchSession(STTSession):
     def __init__(self, stt: BatchSTT) -> None:
         self._stt = stt
         self._buffer = bytearray()
-        self._task: asyncio.Task[str] | None = None
+        self._task: asyncio.Task[str | None] | None = None
+        self._finished = False
         cfg = stt.partials
         self._next_partial_at = cfg.min_audio_ms * BYTES_PER_MS if cfg else 0
 
@@ -92,12 +111,19 @@ class _BatchSession(STTSession):
         if self._task is None and len(self._buffer) >= self._next_partial_at:
             self._next_partial_at = len(self._buffer) + cfg.interval_ms * BYTES_PER_MS
             self._task = asyncio.create_task(
-                asyncio.to_thread(self._stt.transcribe, bytes(self._buffer), fast=True)
+                asyncio.to_thread(
+                    self._stt.run,
+                    bytes(self._buffer),
+                    fast=True,
+                    wanted=lambda: not self._finished,
+                )
             )
             self._task.add_done_callback(_log_partial_failure)
 
         return partial
 
     async def finish(self) -> str:
-        self._task = None  # a still-running partial is ignored; its result is dropped
-        return await asyncio.to_thread(self._stt.transcribe, bytes(self._buffer))
+        # A running partial is ignored (its result is dropped); one not started yet is skipped.
+        self._finished = True
+        self._task = None
+        return await asyncio.to_thread(self._stt.run, bytes(self._buffer)) or ""

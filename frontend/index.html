@@ -326,6 +326,23 @@
         }
     }
 
+    /** Server detected the end of the turn early (TURN_DETECTOR). */
+    function onTurnDetected() {
+        const now = performance.now();
+        if (isSpeaking) {
+            isSpeaking = false;
+            clearTimeout(maxUtteranceTimer);
+            maxUtteranceTimer = null;
+            log(`TURN: detected after ${Math.round(now - tSpeechStart)} ms of speech (before VAD end)`);
+            setStatus("Processing...");
+        } else if (tSpeechEnd !== null) {
+            // VAD ended first and its speech_end is already on the way; the server ignores it.
+            log(`TURN: detected ${Math.round(now - tSpeechEnd)} ms after VAD end`);
+        }
+        tSpeechEnd = now;
+        sttPending = replyPending = true;
+    }
+
     // ── Partial transcript state
     let partialLine = null;
     let replyLine = null; // the live grey line, or null
@@ -514,6 +531,12 @@
                             replyLine.textContent += msg.text;
                             transcriptEl.scrollTop = transcriptEl.scrollHeight;
                         }
+                        break;
+                    case "turn_detected":
+                        // Server's detect_sentence agent ended the turn before our VAD did.
+                        // End the utterance here without speech_end (the server already
+                        // finalized it); later STT/LLM timings count from this moment.
+                        onTurnDetected();
                         break;
                     case "emotion":
                         log(`[emotion: ${msg.value}]`);

@@ -26,6 +26,8 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   `TURN_WINDOW_MS` windows (no loss); after each, the utterance so far is transcribed and the
   detect_sentence agent (`create_agent` + `ChatOpenRouter`, streamed, decides on first token) says
   COMPLETE/INCOMPLETE. COMPLETE → `turn_detected` + reply before VAD speech_end. Echo → heuristic.
+  Batch STT decodes one at a time (`BatchSTT.run` lock; stale jobs skipped); on speech_end a turn
+  check covering the audio is reused. Utterances finalize in background tasks, in order.
 - **TTS**: Kokoro (cheap, local). Needs `espeak-ng` installed on the system.
 - **Memory/RAG**: Qdrant (`qdrant-client`).
 - **Frontend (`frontend/`, planned)**: Rive `.riv` avatar (`@rive-app/canvas`) + `wawa-lipsync` (npm).

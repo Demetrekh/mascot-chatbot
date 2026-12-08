@@ -24,7 +24,8 @@ Protocol
 Final transcripts that are noise/hallucinations ("Thank you.") are sent as text="" with no reply
 (STT_DROP_HALLUCINATIONS). Audio arriving without speech_start implicitly starts an utterance
 (also audio that keeps coming after turn_detected). A new final transcript while a reply is
-still running replaces that reply.
+still running replaces that reply. Utterances are transcribed in the background (audio keeps
+flowing); their transcripts and replies still go out in utterance order.
 """
 
 import asyncio
@@ -32,6 +33,7 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import Annotated, Any
 
@@ -70,6 +72,11 @@ async def _reply(ws: WebSocket, agent: Any, text: str, thread_id: str) -> None:
             await ws.send_json({"type": "turn_end"})
 
 
+# On speech_end, a turn-check transcription missing at most this much audio at the end is reused
+# instead of decoding again. ~ the VAD's trailing silence (REDEMPTION_MS 300) plus margin.
+REUSE_MAX_MISSING_MS = 400
+
+
 @router.websocket("/talk")
 async def talk(
     ws: WebSocket,
@@ -82,9 +89,14 @@ async def talk(
     session: STTSession | None = None
     tracker: TurnTracker | None = None
     last_partial = ""
-    audio_bytes = 0  # received in the current utterance (for the STT timing log)
+    audio_bytes = 0  # received in the current utterance
     reply_task: asyncio.Task | None = None
+    # Utterances being finalized (transcribe -> transcript -> reply), in order. Run as tasks so
+    # the receive loop keeps reading audio while Whisper works.
+    final_tasks: set[asyncio.Task] = set()
+    last_final: asyncio.Task | None = None
     window_bytes = settings.turn.window_ms * STT_SAMPLE_RATE * 2 // 1000
+    reuse_tolerance = REUSE_MAX_MISSING_MS * STT_SAMPLE_RATE * 2 // 1000
 
     def cancel_reply() -> None:
         nonlocal reply_task
@@ -93,7 +105,7 @@ async def talk(
         reply_task = None
 
     async def finish_turn(text: str) -> None:
-        """Final transcript -> client, then start the reply (shared by speech_end and detector)."""
+        """Final transcript -> client, then start the reply."""
         nonlocal reply_task
         if text and settings.stt.drop_hallucinations and is_noise_transcript(text):
             logger.info("dropped noise transcript: %r", text)
@@ -105,10 +117,53 @@ async def talk(
         cancel_reply()
         reply_task = asyncio.create_task(_reply(ws, agent, text, thread_id))
 
-    async def transcribe_so_far(pcm: bytes) -> str:
+    def end_utterance(get_text: Callable[[], Awaitable[str]]) -> None:
+        """Finalize an utterance in the background; results go out in utterance order."""
+        nonlocal last_final
+
+        async def finalize(previous: asyncio.Task | None) -> None:
+            try:
+                text = await get_text()
+                if previous is not None:
+                    await asyncio.wait([previous])  # earlier utterance's transcript goes first
+                await finish_turn(text)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("finalizing utterance failed")
+                with suppress(Exception):
+                    await ws.send_json({"type": "error", "message": "transcription failed"})
+                    await ws.send_json({"type": "turn_end"})
+
+        last_final = asyncio.create_task(finalize(last_final))
+        final_tasks.add(last_final)
+        last_final.add_done_callback(final_tasks.discard)
+
+    async def final_text(ending: STTSession, ending_tracker: TurnTracker | None, size: int) -> str:
+        started = time.perf_counter()
+        text, source = None, type(stt).__name__
+        if ending_tracker is not None:
+            try:
+                if isinstance(stt, BatchSTT):  # streaming finish() is cheap: no reuse needed
+                    text = await ending_tracker.text_covering(size - reuse_tolerance)
+                    source = "reused turn check"
+            finally:
+                ending_tracker.close()  # queued turn checks are skipped, not decoded
+        if text is None:
+            source = type(stt).__name__
+            text = await ending.finish()
+        logger.info(
+            "STT %s: %.2f s for %.1f s of audio",
+            source,
+            time.perf_counter() - started,
+            size / (STT_SAMPLE_RATE * 2),
+        )
+        return text
+
+    async def transcribe_so_far(pcm: bytes, wanted: Callable[[], bool]) -> str | None:
         """Text for everything heard so far in this utterance (for the turn detector)."""
         if isinstance(stt, BatchSTT):
-            return await asyncio.to_thread(stt.transcribe, pcm, fast=True)
+            return await asyncio.to_thread(stt.run, pcm, fast=True, wanted=wanted)
         return last_partial  # streaming STT already keeps a running partial
 
     def start_utterance() -> None:
@@ -129,7 +184,11 @@ async def talk(
                 "turn detected after %.1f s of speech: %r", time.perf_counter() - started, text
             )
             await ws.send_json({"type": "turn_detected"})
-            await finish_turn(text)
+
+            async def detected_text() -> str:
+                return text
+
+            end_utterance(detected_text)
 
         tracker = TurnTracker(transcribe_so_far, detector, window_bytes, on_complete)
 
@@ -173,18 +232,10 @@ async def talk(
                 case "speech_end":
                     if session is None:  # nothing heard, or the detector already ended it
                         continue
-                    ending, session = session, None
-                    close_tracker()
-                    logger.info("speech_end received (%.1f s of audio)", audio_bytes / 32_000)
-                    started = time.perf_counter()
-                    text = await ending.finish()
-                    logger.info(
-                        "STT %s: %.2f s for %.1f s of audio",
-                        type(stt).__name__,
-                        time.perf_counter() - started,
-                        audio_bytes / (STT_SAMPLE_RATE * 2),
-                    )
-                    await finish_turn(text)
+                    ending, ending_tracker, size = session, tracker, audio_bytes
+                    session, tracker = None, None
+                    logger.info("speech_end received (%.1f s of audio)", size / 32_000)
+                    end_utterance(lambda e=ending, t=ending_tracker, s=size: final_text(e, t, s))
                 case "speech_cancel":
                     close_tracker()
                     session, last_partial = None, ""
@@ -196,4 +247,6 @@ async def talk(
         pass
     finally:
         close_tracker()
+        for task in list(final_tasks):
+            task.cancel()
         cancel_reply()
