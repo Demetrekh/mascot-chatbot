@@ -41,8 +41,8 @@ sv, no, ko, hi. Keep this in mind when choosing STT/TTS models.
 - Python 3.11–3.12 (Kokoro/torch constraint). Deps in `pyproject.toml`; install with `uv sync`.
 - Secrets in `.env` (gitignored). Don't read or print it.
 - Lint: `ruff check . && ruff format .` · Tests: `pytest` (`tests/conftest.py` blocks the real `.env`)
-- Config: one `BaseSettings` class per group in `app/config.py`, each with `env_prefix` + `env_file`;
-  `.env` names are `<GROUP>_<FIELD>` (e.g. `STT_PROVIDER`). No aliases; providers are enums.
+- Config (`app/config.py`) is the user's design: one `BaseSettings` per group, env names via
+  `Field(alias=...)`; fields without alias read their bare name. Keep this structure; fix inside it.
 
 ## Current status
 - [x] .gitignore, pyproject.toml

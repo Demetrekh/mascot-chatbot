@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessageChunk
 from langchain_openrouter import ChatOpenRouter
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.config import LLMProvider, LLMSettings, OpenRouterSettings, settings
+from app.config import LLMSettings, OpenRouterSettings, settings
 from app.services.llm.echo import EchoAgent
 from app.services.llm.emotion import Emotion
 
@@ -20,6 +20,8 @@ Rules:
 - No markdown, lists, emojis, code or URLs.
 """
 
+ECHO = "echo"
+
 
 @lru_cache
 def get_agent() -> Any:
@@ -29,14 +31,14 @@ def get_agent() -> Any:
 
 def build_agent(llm_cfg: LLMSettings, openrouter_cfg: OpenRouterSettings) -> Any:
     """Real agent: conversation memory is kept per thread_id, in memory. Echo: offline stand-in."""
-    if llm_cfg.provider == LLMProvider.ECHO:
+    if llm_cfg.provider == ECHO:
         return EchoAgent(delay_ms=llm_cfg.echo_delay_ms)
-    if openrouter_cfg.api_key is None:
+    if openrouter_cfg.openrouter_api_key is None:
         raise ValueError("OPENROUTER_API_KEY is not set (required when LLM_PROVIDER=openrouter)")
     sort = openrouter_cfg.provider_sort
     llm = ChatOpenRouter(
         model=openrouter_cfg.text_model,
-        api_key=openrouter_cfg.api_key,
+        api_key=openrouter_cfg.openrouter_api_key,
         openrouter_provider={"sort": sort} if sort else None,
     )
     return create_agent(
