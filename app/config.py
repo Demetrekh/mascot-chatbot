@@ -34,6 +34,10 @@ class STTSettings(BaseSettings):
     # true = load only from download_root, no Hugging Face requests (model must be downloaded once)
     whisper_local_only: bool = False
     whisper_vad_filter: bool = True  # STT_WHISPER_VAD_FILTER: cut non-speech before decoding
+    whisper_beam_size: int = 5  # final transcript only (partials always use 1); 1 = fastest
+    whisper_cpu_threads: int = 0  # 0 = faster-whisper default (4); try your physical core count
+    # Text Whisper conditions on: steers short clips ("Hello" -> not "Hulu"). Empty = no prompt.
+    whisper_initial_prompt: str = "Hi! Hello, how are you?"
 
     # STT_DROP_HALLUCINATIONS: ignore final transcripts like "Thank you." that STT invents on noise
     drop_hallucinations: bool = True

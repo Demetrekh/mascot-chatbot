@@ -29,6 +29,9 @@ def get_stt() -> STT:
                 partials=partials,
                 vad_filter=cfg.whisper_vad_filter,
                 local_only=cfg.whisper_local_only,
+                beam_size=cfg.whisper_beam_size,
+                cpu_threads=cfg.whisper_cpu_threads,
+                initial_prompt=cfg.whisper_initial_prompt,
             )
         case STTProvider.VOSK:
             from app.services.stt.vosk_stt import VoskSTT
