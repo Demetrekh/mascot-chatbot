@@ -6,12 +6,13 @@ Real-time talking mascot. Goal of this MVP: validate the pipeline and **voice �
 Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) → browser → Rive avatar
 
 - **Backend (Python, `app/`)**: FastAPI. Single WebSocket `/talk` (`app/routers/talk.py`, protocol in its docstring):
-  client sends speech_start / audio chunks / speech_end + control JSON; server streams transcript, emotion,
+  client sends speech_start / audio chunks / speech_end (or speech_cancel) + control JSON; server streams transcript, emotion,
   TTS audio (per sentence), turn_end.
 - **VAD**: Silero in the browser (`@ricky0123/vad-web`), built by a teammate; streams speech to `/talk`.
   Input audio contract: PCM16, 16 kHz, mono.
 - **STT**: switchable via `STT_PROVIDER` in `.env` (`app/config.py`, `app/services/stt/`): `faster_whisper`
   (default, transcribes on speech_end) or `vosk` (streaming partials). Both free/local; models live in `models/`.
+  Batch providers can emit partials (`STT_PARTIALS=true`: background re-transcription, fast mode).
   New provider: batch model → subclass `BatchSTT` (implement `transcribe`); streaming model → subclass
   `STT` + own `STTSession`. Then add an enum value + a case in `get_stt()`.
 - **LLM**: LangChain/LangGraph via OpenRouter (`ChatOpenRouter`, fallback `ChatOpenAI` with OpenRouter base_url).
@@ -34,7 +35,8 @@ sv, no, ko, hi. Keep this in mind when choosing STT/TTS models.
 ## Dev
 - Python 3.11–3.12 (Kokoro/torch constraint). Deps in `pyproject.toml`; install with `uv sync`.
 - Secrets in `.env` (gitignored). Don't read or print it.
-- Lint: `ruff check . && ruff format .` · Tests: `pytest`
+- Lint: `ruff check . && ruff format .` · Tests: `pytest` (`tests/conftest.py` blocks the real `.env`)
+- Config: nested settings in `app/config.py`; `.env` names are `<GROUP>_<FIELD>` (e.g. `STT_PROVIDER`).
 
 ## Current status
 - [x] .gitignore, pyproject.toml

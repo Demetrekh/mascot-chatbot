@@ -5,9 +5,13 @@ Protocol
     {"type": "speech_start"}    VAD detected speech; starts a new utterance
     binary                      audio chunks while speaking (PCM16, 16 kHz, mono)
     {"type": "speech_end"}      VAD detected end of speech; triggers the reply
+    {"type": "speech_cancel"}   VAD misfire; drop the current utterance, no reply
     {"type": "interrupt"}       user barged in; cancel current reply
   server -> client
-    {"type": "transcript", "text": str, "final": bool}   partials only from streaming STT
+    {"type": "transcript", "text": str, "final": bool}
+        final=false: partial, 0..n per utterance (streaming STT, or STT_PARTIALS=true for batch);
+                     may change between updates, so clients replace rather than append.
+        final=true:  exactly once per utterance, after speech_end.
     {"type": "emotion", "value": str}                    sent before the audio of each sentence
     binary                                               TTS audio chunk, one per sentence
     {"type": "turn_end"}
@@ -64,6 +68,8 @@ async def talk(ws: WebSocket, stt: Annotated[STT, Depends(get_stt)]) -> None:
                     await ws.send_json({"type": "transcript", "text": text, "final": True})
                     # TODO: LLM stream (split by sentence) -> TTS -> send emotion + audio
                     await ws.send_json({"type": "turn_end"})
+                case "speech_cancel":
+                    session, last_partial = None, ""
                 case "interrupt":
                     pass  # TODO: cancel in-flight LLM/TTS once they exist
                 case other:
