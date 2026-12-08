@@ -20,6 +20,8 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
 - **LLM** (`app/services/llm/`): `create_agent` + `ChatOpenRouter`, streamed with `stream_mode="messages"`
   (model node only). Memory: `InMemorySaver`, one thread per WebSocket connection. Emotion = leading
   `<emotion>X</emotion>` tag parsed from the stream (not structured output: that would block streaming).
+  Before it, `<heard>…</heard>` = transcript with misheard words fixed (same call, ~no extra delay);
+  sent as `transcript_corrected` after the raw final transcript, which is shown first.
   Emotion set in `emotion.py` is a placeholder until the Rive state machine is designed.
   `LLM_PROVIDER=echo`: offline stand-in (streams "You said: …", cycles emotions) for frontend testing.
 - **Turn detection** (`app/services/turn/`, `TURN_DETECTOR=true`): during speech, audio is queued in

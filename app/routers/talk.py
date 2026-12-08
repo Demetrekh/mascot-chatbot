@@ -15,6 +15,9 @@ Protocol
     {"type": "turn_detected"}                     TURN_DETECTOR decided the sentence is complete
                                                   before speech_end; the reply starts now.
                                                   Clients may end their utterance here.
+    {"type": "transcript_corrected", "text": str} 0..1 per reply, before emotion: the LLM's reading
+                                                  of the final transcript with misheard words
+                                                  fixed. Replaces the final transcript on screen.
     {"type": "emotion", "value": str}             once per reply, before any reply text/audio
     {"type": "reply", "text": str, "final": bool}
         final=false: next piece of the reply (append);  final=true: the full reply text.
@@ -33,14 +36,14 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from app.config import STT_SAMPLE_RATE, settings
-from app.services.llm import Emotion, get_agent, split_emotion, stream_reply
+from app.services.llm import Emotion, Heard, get_agent, split_emotion, split_heard, stream_reply
 from app.services.stt import STT, BatchSTT, STTSession, get_stt
 from app.services.stt.filters import is_noise_transcript
 from app.services.turn import TurnDetector, TurnTracker, get_turn_detector
@@ -52,9 +55,18 @@ router = APIRouter(tags=["talk"])
 
 async def _reply(ws: WebSocket, agent: Any, text: str, thread_id: str) -> None:
     """Stream one reply to the client. Cancelled on interrupt."""
+
+    async def without_heard() -> AsyncIterator[str]:
+        """Send the LLM's corrected transcript (if it changed anything), pass on the rest."""
+        async for item in split_heard(stream_reply(agent, text, thread_id)):
+            if not isinstance(item, Heard):
+                yield item
+            elif item and item != text.strip():
+                await ws.send_json({"type": "transcript_corrected", "text": str(item)})
+
     try:
         parts: list[str] = []
-        async for item in split_emotion(stream_reply(agent, text, thread_id)):
+        async for item in split_emotion(without_heard()):
             if isinstance(item, Emotion):
                 await ws.send_json({"type": "emotion", "value": item.value})
             else:

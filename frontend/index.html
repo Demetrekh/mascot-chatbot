@@ -101,6 +101,11 @@
             color: #81d4fa;
         }
 
+        .msg-corrected::after {
+            content: " ✎";   /* LLM fixed misheard words; hover shows what STT heard */
+            opacity: 0.6;
+        }
+
         .msg-bot {
             color: #a5d6a7;
         }
@@ -359,12 +364,22 @@
         transcriptEl.scrollTop = transcriptEl.scrollHeight;
     }
 
+    let lastUserLine = null;  // the last final "You: ..." line; the LLM's correction replaces it
+
     function commitFinal(text) {
         if (partialLine) {
             partialLine.remove();
             partialLine = null;
         }
-        if (text) log(`You: ${text}`, "msg-user");
+        if (text) lastUserLine = log(`You: ${text}`, "msg-user");
+    }
+
+    /** LLM fixed misheard words: show its version, keep what STT heard as a tooltip. */
+    function applyCorrection(text) {
+        if (!lastUserLine || !text) return;
+        if (!lastUserLine.title) lastUserLine.title = `STT heard: ${lastUserLine.textContent.slice(5)}`;
+        lastUserLine.textContent = `You: ${text}`;
+        lastUserLine.classList.add("msg-corrected");
     }
 
     function clearPartial() {
@@ -390,6 +405,7 @@
         div.textContent = text;
         transcriptEl.appendChild(div);
         transcriptEl.scrollTop = transcriptEl.scrollHeight;
+        return div;
     }
 
     function setStatus(text) {
@@ -531,6 +547,12 @@
                             replyLine.textContent += msg.text;
                             transcriptEl.scrollTop = transcriptEl.scrollHeight;
                         }
+                        break;
+                    case "transcript_corrected":
+                        if (replyPending) {
+                            log(`LLM: corrected transcript ${sinceSpeechEnd()} ms after speech end`);
+                        }
+                        applyCorrection(msg.text);
                         break;
                     case "turn_detected":
                         // Server's detect_sentence agent ended the turn before our VAD did.
