@@ -27,10 +27,12 @@ class STTSettings(BaseSettings):
     partial_interval_ms: int = 700  # new audio needed between partial runs
     partial_min_audio_ms: int = 500  # no partial before this much audio (avoids hallucinations)
 
-    whisper_model: str = "small"  # tiny | base | small | medium | large-v3 ...
+    whisper_model: str = "large-v3-turbo"  # tiny | base | small | medium | large-v3 ...
     whisper_device: str = "auto"  # auto | cpu | cuda
     whisper_compute_type: str = "default"  # default | int8 | float16 ...
     whisper_download_root: str = "models/whisper"
+    # true = load only from download_root, no Hugging Face requests (model must be downloaded once)
+    whisper_local_only: bool = False
     whisper_vad_filter: bool = True  # STT_WHISPER_VAD_FILTER: cut non-speech before decoding
 
     # STT_DROP_HALLUCINATIONS: ignore final transcripts like "Thank you." that STT invents on noise

@@ -21,10 +21,15 @@ class FasterWhisperSTT(BatchSTT):
         download_root: str,
         partials: PartialConfig | None = None,
         vad_filter: bool = True,
+        local_only: bool = False,
     ) -> None:
         super().__init__(partials)
         self._model = WhisperModel(
-            model_size, device=device, compute_type=compute_type, download_root=download_root
+            model_size,
+            device=device,
+            compute_type=compute_type,
+            download_root=download_root,
+            local_files_only=local_only,
         )
         self._language = language
         self._vad_filter = vad_filter
