@@ -7,7 +7,7 @@ applied in /talk to every final transcript.
 
 import re
 
-# Normalized (lowercase, no punctuation, single spaces). Keep this list to phrases that are
+# Normalized (lowercase, punctuation -> space, single spaces). Keep this list to phrases that are
 # very unlikely to be a whole real utterance to a mascot.
 HALLUCINATIONS = frozenset(
     {
@@ -20,7 +20,7 @@ HALLUCINATIONS = frozenset(
         "please subscribe",
         "like and subscribe",
         "subscribe to my channel",
-        "subtitles by the amaraorg community",
+        "subtitles by the amara org community",
         "transcription by castingwords",
         "bye",
         "bye bye",
@@ -30,7 +30,8 @@ HALLUCINATIONS = frozenset(
 
 
 def normalize(text: str) -> str:
-    text = re.sub(r"[^\w\s]", "", text.lower())
+    # Punctuation becomes a space, so "Bye-bye." -> "bye bye" (removing it gave "byebye").
+    text = re.sub(r"[^\w\s]", " ", text.lower())
     return " ".join(text.split())
 
 
