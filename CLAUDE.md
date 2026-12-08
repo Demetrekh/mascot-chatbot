@@ -12,7 +12,8 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   Input audio contract: PCM16, 16 kHz, mono.
 - **STT**: switchable via `STT_PROVIDER` in `.env` (`app/config.py`, `app/services/stt/`): `faster_whisper`
   (default, transcribes on speech_end) or `vosk` (streaming partials). Both free/local; models live in `models/`.
-  New provider = implement `STT`/`STTSession` in `base.py` + add a case in `get_stt()`.
+  New provider: batch model → subclass `BatchSTT` (implement `transcribe`); streaming model → subclass
+  `STT` + own `STTSession`. Then add an enum value + a case in `get_stt()`.
 - **LLM**: LangChain/LangGraph via OpenRouter (`ChatOpenRouter`, fallback `ChatOpenAI` with OpenRouter base_url).
   Model returns reply text **and an emotion label** per turn.
 - **TTS**: Kokoro (cheap, local). Needs `espeak-ng` installed on the system.
