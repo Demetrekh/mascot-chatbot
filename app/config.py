@@ -101,6 +101,9 @@ class TurnSettings(BaseModel):
     # sentence incomplete ("can you tell me"), the reply is shown only after this much silence;
     # if the user continues meanwhile, both parts are answered as one. 0 = off.
     hold_ms: int = 1200
+    # TURN_TRAILING_HOLD_MS: longer hold when the transcript ends with "..." (Whisper writes that
+    # when the speaker trails off mid-sentence: they are very likely to continue)
+    trailing_hold_ms: int = 2500
 
 
 class QdrantSettings(BaseModel):

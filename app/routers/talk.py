@@ -50,6 +50,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from app.config import STT_SAMPLE_RATE, settings
 from app.services.llm import Emotion, Heard, get_agent, split_emotion, split_heard, stream_reply
+from app.services.llm.emotion import strip_stray_tags
 from app.services.stt import STT, BatchSTT, STTSession, get_stt
 from app.services.stt.filters import is_noise_transcript
 from app.services.stt.recordings import save_utterance
@@ -87,7 +88,7 @@ async def _reply(ws: WebSocket, agent: Any, text: str, thread_id: str, state: "_
     try:
         parts: list[str] = []
         async with aclosing(stream_reply(agent, text, thread_id)) as raw:
-            async for item in split_emotion(without_heard(raw)):
+            async for item in strip_stray_tags(split_emotion(without_heard(raw))):
                 if isinstance(item, Emotion):
                     await send({"type": "emotion", "value": item.value})
                 else:
@@ -113,6 +114,12 @@ async def _reply(ws: WebSocket, agent: Any, text: str, thread_id: str, state: "_
 REUSE_MAX_MISSING_MS = 400
 # Max wait for the "is the sentence complete?" answer after speech_end; slower = treat as complete.
 HOLD_DETECTOR_TIMEOUT_S = 1.0
+
+
+def hold_seconds(text: str, hold_s: float, trailing_s: float) -> float:
+    """How long to hold back the reply to an incomplete-looking sentence: longer if the speaker
+    trailed off ("...", "…"), they are very likely to continue."""
+    return max(hold_s, trailing_s) if text.rstrip().endswith(("...", "…")) else hold_s
 
 
 class _Reply:
@@ -202,8 +209,9 @@ async def talk(
             logger.exception("hold check failed; releasing reply")
             complete = True
         if not complete:
-            logger.info("holding reply up to %.1f s: %r looks incomplete", hold_s, held.text)
-            await asyncio.sleep(hold_s)
+            wait = hold_seconds(held.text, hold_s, settings.turn.trailing_hold_ms / 1000)
+            logger.info("holding reply up to %.1f s: %r looks incomplete", wait, held.text)
+            await asyncio.sleep(wait)
         held.release.set()
 
     def stt_context() -> str:

@@ -68,3 +68,67 @@ async def split_emotion(chunks: AsyncIterator[str]) -> AsyncIterator[Emotion | s
 
     if not decided:  # stream ended while still looking like the start of a tag
         yield Emotion.NEUTRAL
+
+
+# Tags that must never reach the screen or TTS: models sometimes repeat the emotion tag (or the
+# heard tag) inside the reply text.
+_STRAY_PAIR = re.compile(
+    r"<emotion>[^<]{0,30}</[^>]*>|<heard>.*?</heard>", re.DOTALL | re.IGNORECASE
+)
+_STRAY_SINGLE = re.compile(r"</?(?:emotion|heard)\b[^>]*>", re.IGNORECASE)
+_TAG_STARTS = ("<emotion", "<heard", "</emotion", "</heard")
+_MAX_HELD = {"<emotion": _MAX_TAG_CHARS, "<heard": 600}
+
+
+def _maybe_tag(s: str) -> bool:
+    """`s` starts with "<": could it still become a stray tag once more text arrives?"""
+    low = s.lower()
+    if any(start.startswith(low) for start in _TAG_STARTS):  # e.g. "<emo"
+        return True
+    for opener, limit in _MAX_HELD.items():
+        if low.startswith(opener):
+            return len(s) <= limit and not _ANY_CLOSE.search(low[1:])
+    return False
+
+
+def _drain(buffer: str, final: bool) -> tuple[str, str]:
+    """Split `buffer` into (text safe to emit with stray tags removed, text to hold back)."""
+    out = []
+    while (i := buffer.find("<")) != -1:
+        out.append(buffer[:i])
+        buffer = buffer[i:]
+        if match := _STRAY_PAIR.match(buffer):
+            buffer = buffer[match.end() :]
+        elif not final and _maybe_tag(buffer):
+            return "".join(out), buffer  # wait for more text
+        elif match := _STRAY_SINGLE.match(buffer):
+            buffer = buffer[match.end() :]
+        else:
+            out.append("<")  # an ordinary "<" ("3 < 5")
+            buffer = buffer[1:]
+    out.append(buffer)
+    return "".join(out), ""
+
+
+async def strip_stray_tags(items: AsyncIterator[Emotion | str]) -> AsyncIterator[Emotion | str]:
+    """Pass Emotions through; remove stray <emotion>/<heard> tags from the text chunks (also when
+    a tag is split across chunks)."""
+    buffer = ""
+    leading = True  # drop whitespace left at the start by a removed tag
+
+    async for item in items:
+        if isinstance(item, Emotion):
+            yield item
+            continue
+        text, buffer = _drain(buffer + item, final=False)
+        if leading:
+            text = text.lstrip()
+            leading = not text
+        if text:
+            yield text
+
+    text, _ = _drain(buffer, final=True)
+    if leading:
+        text = text.lstrip()
+    if text:
+        yield text
