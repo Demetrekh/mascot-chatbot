@@ -52,7 +52,7 @@ from app.config import STT_SAMPLE_RATE, settings
 from app.services.llm import Emotion, Heard, get_agent, split_emotion, split_heard, stream_reply
 from app.services.stt import STT, BatchSTT, STTSession, get_stt
 from app.services.stt.filters import is_noise_transcript
-from app.services.turn import TurnDetector, TurnTracker, get_turn_detector
+from app.services.turn import TurnDetector, TurnTracker, get_turn_detector, quick_completeness
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +165,7 @@ async def talk(
     # the receive loop keeps reading audio while Whisper works.
     final_tasks: set[asyncio.Task] = set()
     last_final: asyncio.Task | None = None
+    ended = 0  # utterances ended so far (numbers them for the continuation check)
     window_bytes = settings.turn.window_ms * STT_SAMPLE_RATE * 2 // 1000
     reuse_tolerance = REUSE_MAX_MISSING_MS * STT_SAMPLE_RATE * 2 // 1000
 
@@ -175,11 +176,16 @@ async def talk(
         reply = None
 
     async def hold_if_incomplete(held: _Reply) -> None:
-        """Release at once if the sentence is complete; otherwise after TURN_HOLD_MS."""
+        """Release at once if the sentence is complete; otherwise after TURN_HOLD_MS.
+        Punctuation decides first (no LLM call); only unclear text goes to the detector."""
+        quick = quick_completeness(held.text)
         try:
-            complete = await asyncio.wait_for(
-                detector.is_complete(held.text), HOLD_DETECTOR_TIMEOUT_S
-            )
+            if quick is not None:
+                complete = quick
+            else:
+                complete = await asyncio.wait_for(
+                    detector.is_complete(held.text), HOLD_DETECTOR_TIMEOUT_S
+                )
         except asyncio.CancelledError:
             raise
         except TimeoutError:
@@ -195,27 +201,38 @@ async def talk(
             await asyncio.sleep(hold_s)
         held.release.set()
 
+    def stt_context() -> str:
+        """Prompt for STT: the bot's last reply, plus the user's previous part if its reply
+        isn't shown yet (held or paused: maybe unfinished, e.g. "what is the capital of")."""
+        parts = [last_reply]
+        if reply is not None and not reply.shown:
+            parts.append(reply.text)
+        return " ".join(part for part in parts if part)
+
     def remember_reply(task: asyncio.Task) -> None:
         nonlocal last_reply
         if not task.cancelled() and task.exception() is None and task.result():
             last_reply = task.result()
 
-    def start_reply(text: str) -> None:
+    def start_reply(text: str, later_pending: bool = False) -> None:
         nonlocal reply
         cancel_reply()
         release = asyncio.Event()
         task = asyncio.create_task(_reply(ws, agent, text, thread_id, release))
         task.add_done_callback(remember_reply)
         reply = _Reply(text, task, release)
-        if session is not None:
-            reply.paused = True  # the user is already speaking again (continuation?)
+        if session is not None or later_pending:
+            # The user already spoke again (still speaking, or that part is still being
+            # transcribed): maybe a continuation, so keep this reply unseen for now.
+            reply.paused = True
         elif detector is not None and hold_s > 0:
             reply.hold = asyncio.create_task(hold_if_incomplete(reply))
         else:
             release.set()
 
-    async def finish_turn(text: str) -> None:
-        """Final transcript -> client, then start the reply."""
+    async def finish_turn(text: str, later_pending: bool = False) -> None:
+        """Final transcript -> client, then start the reply. `later_pending`: a later utterance
+        has already ended and is still being transcribed."""
         if text and settings.stt.drop_hallucinations and is_noise_transcript(text):
             logger.info("dropped noise transcript: %r", text)
             text = ""  # client clears its live line; no LLM call
@@ -230,18 +247,23 @@ async def talk(
             # Continuation of the unfinished sentence: drop the unseen reply; the memory keeps
             # the first part, so the model answers both parts as one question.
             logger.info("continuation %r merged with %r", text, paused.text)
-        start_reply(text)
+        start_reply(text, later_pending)
 
     def end_utterance(get_text: Callable[[], Awaitable[str]]) -> None:
         """Finalize an utterance in the background; results go out in utterance order."""
-        nonlocal last_final
+        nonlocal last_final, ended
+        ended += 1
+        number = ended
 
         async def finalize(previous: asyncio.Task | None) -> None:
             try:
-                text = await get_text()
                 if previous is not None:
-                    await asyncio.wait([previous])  # earlier utterance's transcript goes first
-                await finish_turn(text)
+                    # Earlier utterance first: its transcript goes out first, and its text is
+                    # known when this one is transcribed (context). Whisper decodes one at a
+                    # time anyway, so waiting costs nothing.
+                    await asyncio.wait([previous])
+                text = await get_text()
+                await finish_turn(text, later_pending=number != ended)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -266,6 +288,7 @@ async def talk(
                 ending_tracker.close()  # queued turn checks are skipped, not decoded
         if text is None:
             source = type(stt).__name__
+            ending.context = stt_context()  # now includes an unfinished previous part
             text = await ending.finish()
         logger.info(
             "STT %s: %.2f s for %.1f s of audio",
@@ -284,7 +307,7 @@ async def talk(
     def start_utterance() -> None:
         nonlocal session, tracker, last_partial, audio_bytes
         close_tracker()
-        session, last_partial, audio_bytes = stt.create_session(context=last_reply), "", 0
+        session, last_partial, audio_bytes = stt.create_session(context=stt_context()), "", 0
         if reply is not None and not reply.shown:
             reply.pause()  # user speaks again before seeing the reply: maybe a continuation
         if detector is None or not settings.turn.detector:

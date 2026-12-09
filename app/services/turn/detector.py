@@ -80,6 +80,23 @@ _INCOMPLETE_ENDINGS = frozenset(
 )
 
 
+def quick_completeness(text: str) -> bool | None:
+    """Decide from punctuation alone, without an LLM call: Whisper punctuates, and writes "..."
+    when the speaker trails off. True = complete, False = incomplete, None = can't tell (no
+    punctuation, e.g. Vosk) -> ask the detector."""
+    text = text.strip()
+    if not text:
+        return None
+    if text.endswith(("...", "…", ",", "-", ":")):
+        return False
+    words = re.findall(r"[\w']+", text.lower())
+    if words and words[-1] in _INCOMPLETE_ENDINGS:  # "the capital of." is still unfinished
+        return False
+    if text[-1] in ".?!":
+        return True
+    return None
+
+
 class HeuristicTurnDetector:
     """Offline stand-in (used with LLM_PROVIDER=echo): punctuation and trailing-word rules."""
 

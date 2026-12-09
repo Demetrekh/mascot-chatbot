@@ -20,8 +20,10 @@ class Emotion(StrEnum):
     THINKING = "thinking"
 
 
-_OPEN, _CLOSE = "<emotion>", "</emotion>"
-_TAG = re.compile(r"\s*<emotion>\s*([A-Za-z_]+)\s*</emotion>")
+_OPEN = "<emotion>"
+# The closing tag is matched loosely: models sometimes write a broken one ("</em>").
+_TAG = re.compile(r"\s*<emotion>\s*([A-Za-z_]+)\s*</[^>]*>")
+_ANY_CLOSE = re.compile(r"</[^>]*>")  # a complete closing tag of any spelling
 _MAX_TAG_CHARS = 40  # give up waiting for a tag after this many characters
 
 
@@ -38,7 +40,7 @@ def _could_still_be_tag(buffer: str) -> bool:
         return False
     if len(s) < len(_OPEN):
         return _OPEN.startswith(s)
-    return s.startswith(_OPEN) and _CLOSE not in s
+    return s.startswith(_OPEN) and not _ANY_CLOSE.search(s)
 
 
 async def split_emotion(chunks: AsyncIterator[str]) -> AsyncIterator[Emotion | str]:

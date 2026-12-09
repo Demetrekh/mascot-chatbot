@@ -25,6 +25,10 @@ BYTES_PER_MS = STT_SAMPLE_RATE * 2 // 1000  # PCM16 mono
 class STTSession(ABC):
     """One utterance."""
 
+    # Conversation text before this utterance (bot's last reply, plus the user's unfinished
+    # previous part). May be updated until finish(); providers that support prompting use it.
+    context: str = ""
+
     @abstractmethod
     async def feed(self, chunk: bytes) -> str | None:
         """Add audio. Return the current partial transcript, or None if there is none (yet)."""
@@ -39,8 +43,7 @@ class STT(ABC):
 
     @abstractmethod
     def create_session(self, context: str = "") -> STTSession:
-        """`context`: recent conversation text (the bot's last reply). Providers that support
-        prompting use it to bias recognition toward expected words; others ignore it."""
+        """`context`: initial `STTSession.context` (see there)."""
 
 
 @dataclass(frozen=True)
@@ -98,7 +101,7 @@ def _log_partial_failure(task: asyncio.Task) -> None:
 class _BatchSession(STTSession):
     def __init__(self, stt: BatchSTT, context: str = "") -> None:
         self._stt = stt
-        self._context = context  # prompt for the final transcript only
+        self.context = context  # prompt for the final transcript only
         self._buffer = bytearray()
         self._task: asyncio.Task[str | None] | None = None
         self._finished = False
@@ -136,5 +139,5 @@ class _BatchSession(STTSession):
         self._finished = True
         self._task = None
         return (
-            await asyncio.to_thread(self._stt.run, bytes(self._buffer), prompt=self._context) or ""
+            await asyncio.to_thread(self._stt.run, bytes(self._buffer), prompt=self.context) or ""
         )
