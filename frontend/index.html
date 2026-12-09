@@ -287,6 +287,7 @@
         };
         ws.onmessage = (event) => {
             if (event.data instanceof ArrayBuffer) {
+                log(`[TTS audio: ${event.data.byteLength} bytes]`);
                 // Binary = TTS audio chunk (PCM16, 24kHz, mono)
                 if (tSpeechEnd !== null) {
                     // Excludes the redemptionMs silence wait that happened before onSpeechEnd
@@ -361,7 +362,7 @@
             }),
             // Silence needed before onSpeechEnd fires. Library default is 1400 ms, which delays
             // every reply. Lower = faster replies but may cut you off in mid-sentence pauses.
-            redemptionMs: 1200,
+            redemptionMs: 900,
             // Fires for every 32 ms frame (frame = Float32Array, 16 kHz).
             onFrameProcessed: (probs, frame) => {
                 const pcm16 = float32ToInt16(frame);   // copy, so the library can reuse its buffer
@@ -411,6 +412,7 @@
                     isSpeaking = false;
                     tSpeechEnd = performance.now();
                     setStatus("Processing...");
+                    dropAudio = false;
                     if (ws && ws.readyState === WebSocket.OPEN) {
                         ws.send(JSON.stringify({type: "speech_end"}));
                     }

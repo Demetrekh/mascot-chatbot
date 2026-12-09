@@ -28,6 +28,8 @@ import logging
 import uuid
 from contextlib import suppress
 from typing import Annotated, Any
+from app.services.tts import get_tts
+from app.services.tts.splitter import split_sentences
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
@@ -38,27 +40,37 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["talk"])
 
+async def _text_tokens(stream, ws):
+    """Get only tokens from LLM reply, ignore the emotion tags"""
+    async for item in stream:
+        if isinstance(item, Emotion):
+            await ws.send_json({"type": "emotion", "value": item.value})
+        else:
+            yield item
+
 
 async def _reply(ws: WebSocket, agent: Any, text: str, thread_id: str) -> None:
     """Stream one reply to the client. Cancelled on interrupt."""
+    tts = get_tts()
     try:
         parts: list[str] = []
-        async for item in split_emotion(stream_reply(agent, text, thread_id)):
-            if isinstance(item, Emotion):
-                await ws.send_json({"type": "emotion", "value": item.value})
-            else:
-                parts.append(item)
-                await ws.send_json({"type": "reply", "text": item, "final": False})
-                # TODO: sentence splitter -> TTS -> binary audio
+        tokens = _text_tokens(split_emotion(stream_reply(agent, text, thread_id)), ws)
+        async for sentence in split_sentences(tokens):
+            parts.append(sentence)
+            await ws.send_json({"type": "reply", "text": sentence, "final": False})
+            audio = await asyncio.to_thread(tts.synthesize, sentence)
+            await ws.send_bytes(audio)
+
         await ws.send_json({"type": "reply", "text": "".join(parts), "final": True})
         await ws.send_json({"type": "turn_end"})
     except asyncio.CancelledError:
         raise
     except Exception:
-        logger.exception("reply failed")
-        with suppress(Exception):  # the socket may already be closed
+         logger.exception("reply failed")
+         with suppress(Exception):
             await ws.send_json({"type": "error", "message": "reply failed"})
             await ws.send_json({"type": "turn_end"})
+
 
 
 @router.websocket("/talk")

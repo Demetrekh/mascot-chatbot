@@ -45,6 +45,14 @@ class LLMSettings(BaseModel):
     echo_delay_ms: int = 50  # LLM_ECHO_DELAY_MS: pause between streamed words in echo mode
 
 
+class TTSProvider(StrEnum):
+    OPENROUTER = "openrouter"
+
+class TTSSettings(BaseModel):
+    provider: TTSProvider = TTSProvider.OPENROUTER
+    model: str = "google/gemini-3.8-flash-lite-tts"
+    voice: str = "Kore"
+
 class OpenRouterSettings(BaseModel):
     text_model: str = "deepseek/deepseek-v4.1-flash"  # OPENROUTER_TEXT_MODEL
     api_key: SecretStr | None = None  # OPENROUTER_API_KEY (required when LLM_PROVIDER=openrouter)
@@ -75,6 +83,7 @@ class Settings(BaseSettings):
 
     stt: STTSettings = Field(default_factory=STTSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
+    tts: TTSSettings = Field(default_factory=TTSSettings)
     openrouter: OpenRouterSettings = Field(default_factory=OpenRouterSettings)
     qdrant: QdrantSettings = Field(default_factory=QdrantSettings)
 

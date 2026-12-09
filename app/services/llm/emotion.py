@@ -21,7 +21,7 @@ class Emotion(StrEnum):
 
 
 _OPEN, _CLOSE = "<emotion>", "</emotion>"
-_TAG = re.compile(r"\s*<emotion>\s*([A-Za-z_]+)\s*</emotion>")
+_TAG = re.compile(r"\s*<emotion>\s*([A-Za-z_]+)\s*</\w*>")
 _MAX_TAG_CHARS = 40  # give up waiting for a tag after this many characters
 
 
