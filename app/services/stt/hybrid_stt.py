@@ -18,6 +18,10 @@ class HybridSTT(STT):
         self._live = live
         self._final = final
 
+    @property
+    def serialize(self) -> bool:  # type: ignore[override]
+        return self._final.serialize
+
     def warm_up(self) -> None:
         self._final.warm_up()
 
@@ -39,7 +43,9 @@ class _HybridSession(STTSession):
     async def finish(self) -> str:
         live_text = await self._live.finish()  # cheap; frees the live recognizer
         started = time.perf_counter()
-        text = await asyncio.to_thread(self._final.run, bytes(self._buffer), prompt=self.context)
+        text = await asyncio.to_thread(
+            self._final.run, bytes(self._buffer), prompt=self.context, language=self.language
+        )
         logger.info(
             "hybrid STT: final %.2f s | live heard %r | final heard %r",
             time.perf_counter() - started,

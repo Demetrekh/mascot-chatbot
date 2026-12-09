@@ -22,6 +22,17 @@ logger = logging.getLogger(__name__)
 
 BYTES_PER_MS = STT_SAMPLE_RATE * 2 // 1000  # PCM16 mono
 
+AUTO_LANGUAGE = "auto"  # the model detects the spoken language
+_WHISPER_CODES = {"br": "pt"}  # product code -> Whisper code (Whisper's "br" is Breton)
+
+
+def whisper_language(requested: str, default: str) -> str | None:
+    """Language for Whisper: "" -> the configured default; "auto" -> None (Whisper detects)."""
+    code = requested or default
+    if code == AUTO_LANGUAGE:
+        return None
+    return _WHISPER_CODES.get(code, code)
+
 
 class STTSession(ABC):
     """One utterance."""
@@ -29,6 +40,9 @@ class STTSession(ABC):
     # Conversation text before this utterance (bot's last reply, plus the user's unfinished
     # previous part). May be updated until finish(); providers that support prompting use it.
     context: str = ""
+    # Spoken language chosen for this connection: a code, "auto", or "" (configured default).
+    # Multilingual providers (Whisper, OpenRouter) use it; English-only ones ignore it.
+    language: str = ""
 
     @abstractmethod
     async def feed(self, chunk: bytes) -> str | None:
@@ -41,6 +55,10 @@ class STTSession(ABC):
 
 class STT(ABC):
     """A loaded STT model. Shared across connections; each utterance gets its own session."""
+
+    # One decode at a time (local models share the CPU). Hosted APIs set False: users don't wait
+    # for each other, and a connection's queued utterances are transcribed in parallel.
+    serialize = True
 
     def warm_up(self) -> None:
         """Called once at startup (blocking, in a thread). Local models warm up when loaded;
@@ -64,9 +82,8 @@ class BatchSTT(STT):
     while the user speaks; at most one partial run per utterance is in flight.
     """
 
-    # Local models: one decode at a time (they share the CPU). Hosted APIs set False, so users
-    # don't wait for each other.
-    serialize = True
+    # Model only knows English: a chosen non-English language can't be transcribed by it.
+    english_only = False
 
     def __init__(self, partials: PartialConfig | None = None) -> None:
         self.partials = partials
@@ -75,10 +92,13 @@ class BatchSTT(STT):
         self._lock = threading.Lock()
 
     @abstractmethod
-    def transcribe(self, pcm: bytes, *, fast: bool = False, prompt: str = "") -> str:
+    def transcribe(
+        self, pcm: bytes, *, fast: bool = False, prompt: str = "", language: str = ""
+    ) -> str:
         """Transcribe audio. Blocking; runs in a worker thread.
         fast=True is used for partials: trade accuracy for speed.
-        prompt: preceding conversation text to bias recognition (empty = none)."""
+        prompt: preceding conversation text to bias recognition (empty = none).
+        language: see `STTSession.language`."""
 
     def run(
         self,
@@ -87,6 +107,7 @@ class BatchSTT(STT):
         fast: bool = False,
         wanted: Callable[[], bool] | None = None,
         prompt: str = "",
+        language: str = "",
     ) -> str | None:
         """`transcribe` under the model lock. Blocking; call via asyncio.to_thread.
 
@@ -96,7 +117,7 @@ class BatchSTT(STT):
         with self._lock if self.serialize else nullcontext():
             if wanted is not None and not wanted():
                 return None
-            return self.transcribe(pcm, fast=fast, prompt=prompt)
+            return self.transcribe(pcm, fast=fast, prompt=prompt, language=language)
 
     def create_session(self, context: str = "") -> STTSession:
         return _BatchSession(self, context)
@@ -137,6 +158,7 @@ class _BatchSession(STTSession):
                     bytes(self._buffer),
                     fast=True,
                     wanted=lambda: not self._finished,
+                    language=self.language,
                 )
             )
             self._task.add_done_callback(_log_partial_failure)
@@ -148,5 +170,8 @@ class _BatchSession(STTSession):
         self._finished = True
         self._task = None
         return (
-            await asyncio.to_thread(self._stt.run, bytes(self._buffer), prompt=self.context) or ""
+            await asyncio.to_thread(
+                self._stt.run, bytes(self._buffer), prompt=self.context, language=self.language
+            )
+            or ""
         )

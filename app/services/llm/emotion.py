@@ -70,14 +70,22 @@ async def split_emotion(chunks: AsyncIterator[str]) -> AsyncIterator[Emotion | s
         yield Emotion.NEUTRAL
 
 
-# Tags that must never reach the screen or TTS: models sometimes repeat the emotion tag (or the
-# heard tag) inside the reply text.
+# Text that must never reach the screen or TTS: models sometimes repeat the emotion tag (or the
+# heard tag) inside the reply, or write their reasoning as <thinking>...</thinking> (seen with
+# confusing input).
+_THINK_CLOSE = re.compile(r"</think(?:ing)?\s*>", re.IGNORECASE)
 _STRAY_PAIR = re.compile(
-    r"<emotion>[^<]{0,30}</[^>]*>|<heard>.*?</heard>", re.DOTALL | re.IGNORECASE
+    r"<emotion>[^<]{0,30}</[^>]*>|<heard>.*?</heard>|<think(?:ing)?\b[^>]*>.*?</think(?:ing)?\s*>",
+    re.DOTALL | re.IGNORECASE,
 )
-_STRAY_SINGLE = re.compile(r"</?(?:emotion|heard)\b[^>]*>", re.IGNORECASE)
-_TAG_STARTS = ("<emotion", "<heard", "</emotion", "</heard")
-_MAX_HELD = {"<emotion": _MAX_TAG_CHARS, "<heard": 600}
+_STRAY_SINGLE = re.compile(r"</?(?:emotion|heard|thinking|think)\b[^>]*>", re.IGNORECASE)
+_TAG_STARTS = ("<emotion", "<heard", "<think", "</emotion", "</heard", "</think")
+# opener -> (max characters to hold back while waiting, what closes it)
+_MAX_HELD = {
+    "<emotion": (_MAX_TAG_CHARS, _ANY_CLOSE),
+    "<heard": (600, re.compile(r"</heard>", re.IGNORECASE)),
+    "<think": (8000, _THINK_CLOSE),  # hidden reasoning: hold it all back, then drop it
+}
 
 
 def _maybe_tag(s: str) -> bool:
@@ -85,9 +93,9 @@ def _maybe_tag(s: str) -> bool:
     low = s.lower()
     if any(start.startswith(low) for start in _TAG_STARTS):  # e.g. "<emo"
         return True
-    for opener, limit in _MAX_HELD.items():
+    for opener, (limit, close) in _MAX_HELD.items():
         if low.startswith(opener):
-            return len(s) <= limit and not _ANY_CLOSE.search(low[1:])
+            return len(s) <= limit and not close.search(low, 1)
     return False
 
 
@@ -101,6 +109,8 @@ def _drain(buffer: str, final: bool) -> tuple[str, str]:
             buffer = buffer[match.end() :]
         elif not final and _maybe_tag(buffer):
             return "".join(out), buffer  # wait for more text
+        elif final and re.match(r"<think(?:ing)?\b", buffer, re.IGNORECASE):
+            buffer = ""  # reasoning never closed: drop it rather than show it
         elif match := _STRAY_SINGLE.match(buffer):
             buffer = buffer[match.end() :]
         else:
@@ -111,8 +121,8 @@ def _drain(buffer: str, final: bool) -> tuple[str, str]:
 
 
 async def strip_stray_tags(items: AsyncIterator[Emotion | str]) -> AsyncIterator[Emotion | str]:
-    """Pass Emotions through; remove stray <emotion>/<heard> tags from the text chunks (also when
-    a tag is split across chunks)."""
+    """Pass Emotions through; remove stray <emotion>/<heard> tags and <thinking> blocks from the
+    text chunks (also when a tag is split across chunks)."""
     buffer = ""
     leading = True  # drop whitespace left at the start by a removed tag
 

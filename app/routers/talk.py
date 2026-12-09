@@ -7,6 +7,10 @@ Protocol
     {"type": "speech_end"}      VAD detected end of speech; triggers the reply
     {"type": "speech_cancel"}   VAD misfire; drop the current utterance, no reply
     {"type": "interrupt"}       user barged in; cancel the current reply
+    {"type": "set_language", "language": str}
+                                language for this connection: a code (en, ka, ...) or "auto"
+                                (STT detects it, the bot replies in it). Default: STT_LANGUAGE.
+                                Applies from the next utterance; the conversation memory stays.
   server -> client
     {"type": "transcript", "text": str, "final": bool}
         final=false: partial, 0..n per utterance (streaming STT, or STT_PARTIALS=true for batch);
@@ -50,6 +54,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from app.config import STT_SAMPLE_RATE, settings
 from app.services.llm import Emotion, Heard, get_agent, split_emotion, split_heard, stream_reply
+from app.services.llm.agent import is_supported_language
 from app.services.llm.emotion import strip_stray_tags
 from app.services.stt import STT, BatchSTT, STTSession, get_stt
 from app.services.stt.filters import is_noise_transcript
@@ -61,7 +66,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["talk"])
 
 
-async def _reply(ws: WebSocket, agent: Any, text: str, thread_id: str, state: "_Reply") -> str:
+async def _reply(
+    ws: WebSocket, agent: Any, text: str, thread_id: str, state: "_Reply", language: str = ""
+) -> str:
     """Stream one reply to the client; return its full text ("" on failure). Cancelled on
     interrupt.
 
@@ -87,7 +94,7 @@ async def _reply(ws: WebSocket, agent: Any, text: str, thread_id: str, state: "_
 
     try:
         parts: list[str] = []
-        async with aclosing(stream_reply(agent, text, thread_id)) as raw:
+        async with aclosing(stream_reply(agent, text, thread_id, language)) as raw:
             async for item in strip_stray_tags(split_emotion(without_heard(raw))):
                 if isinstance(item, Emotion):
                     await send({"type": "emotion", "value": item.value})
@@ -165,6 +172,7 @@ async def talk(
 ) -> None:
     await ws.accept()
     thread_id = uuid.uuid4().hex  # conversation memory is per connection
+    language = settings.stt.language  # chosen by the client via set_language
     session: STTSession | None = None
     tracker: TurnTracker | None = None
     last_partial = ""
@@ -231,7 +239,7 @@ async def talk(
         nonlocal reply
         cancel_reply()
         reply = _Reply(text)
-        reply.task = asyncio.create_task(_reply(ws, agent, text, thread_id, reply))
+        reply.task = asyncio.create_task(_reply(ws, agent, text, thread_id, reply, language))
         reply.task.add_done_callback(remember_reply)
         if session is not None or later_pending:
             # The user already spoke again (still speaking, or that part is still being
@@ -269,12 +277,18 @@ async def talk(
 
         async def finalize(previous: asyncio.Task | None) -> None:
             try:
-                if previous is not None:
-                    # Earlier utterance first: its transcript goes out first, and its text is
-                    # known when this one is transcribed (context). Whisper decodes one at a
-                    # time anyway, so waiting costs nothing.
-                    await asyncio.wait([previous])
-                text = await get_text()
+                if stt.serialize:
+                    # Local model: earlier utterance first. Its text is then known when this one
+                    # is transcribed (context), and the model decodes one at a time anyway.
+                    if previous is not None:
+                        await asyncio.wait([previous])
+                    text = await get_text()
+                else:
+                    # Hosted: transcribe at once, in parallel with earlier utterances still in
+                    # flight; otherwise slow transcriptions queue up and the delay keeps growing.
+                    text = await get_text()
+                    if previous is not None:
+                        await asyncio.wait([previous])  # transcripts still go out in order
                 await finish_turn(text, later_pending=number != ended)
             except asyncio.CancelledError:
                 raise
@@ -318,13 +332,16 @@ async def talk(
     async def transcribe_so_far(pcm: bytes, wanted: Callable[[], bool]) -> str | None:
         """Text for everything heard so far in this utterance (for the turn detector)."""
         if isinstance(stt, BatchSTT):
-            return await asyncio.to_thread(stt.run, pcm, fast=True, wanted=wanted)
+            return await asyncio.to_thread(
+                stt.run, pcm, fast=True, wanted=wanted, language=language
+            )
         return last_partial  # streaming STT already keeps a running partial
 
     def start_utterance() -> None:
         nonlocal session, tracker, last_partial, audio_bytes
         close_tracker()
         session, last_partial, audio_bytes = stt.create_session(context=stt_context()), "", 0
+        session.language = language
         recorded.clear()
         if reply is not None and not reply.shown:
             reply.pause()  # user speaks again before seeing the reply: maybe a continuation
@@ -406,6 +423,14 @@ async def talk(
                         reply.resume()  # misfire, not a continuation
                 case "interrupt":
                     cancel_reply()
+                case "set_language":
+                    requested = str(event.get("language") or "")
+                    if not is_supported_language(requested):
+                        message = f"unsupported language: {requested!r}"
+                        await ws.send_json({"type": "error", "message": message})
+                        continue
+                    language = requested
+                    logger.info("language set to %s", language)
                 case other:
                     await ws.send_json({"type": "error", "message": f"unknown type: {other!r}"})
     except WebSocketDisconnect:

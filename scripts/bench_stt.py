@@ -3,11 +3,12 @@
 1. Record clips: STT_SAVE_AUDIO=true in .env, restart, talk normally. Each utterance is saved to
    recordings/ as .wav + .txt (what STT heard). Fix every .txt to what you actually said.
 2. Run:  uv run python scripts/bench_stt.py whisper:small.en parakeet openrouter
-   Optional: --clips <folder> (default: recordings).
+   Optional: --clips <folder> (default: recordings), --language <code> (e.g. ka; default
+   STT_LANGUAGE). Compare hosted models: openrouter:<model id> openrouter:<other model id>.
 
 Models: whisper:<size> (faster-whisper, int8, settings from STT_WHISPER_*), parakeet
-(STT_PARAKEET_*), openrouter (hosted, STT_OPENROUTER_*; uses OPENROUTER_API_KEY, costs a
-little). Each model is loaded and warmed up before timing; clips run one by one.
+(STT_PARAKEET_*), openrouter[:<model id>] (hosted, STT_OPENROUTER_*; uses OPENROUTER_API_KEY,
+costs a little). Each model is loaded and warmed up before timing; clips run one by one.
 """
 
 import argparse
@@ -62,16 +63,21 @@ def build(spec: str) -> BatchSTT:
     if name == "openrouter":
         from app.services.stt import _openrouter
 
+        if arg:
+            cfg = cfg.model_copy(update={"openrouter_model": arg, "openrouter_language_models": ""})
         stt = _openrouter(cfg, with_fallback=False)  # measure OpenRouter itself
         stt.transcribe(bytes(32_000))  # warm-up: opens the HTTPS connection
         return stt
-    raise SystemExit(f"unknown model {spec!r}: use whisper:<size>, parakeet or openrouter")
+    raise SystemExit(
+        f"unknown model {spec!r}: use whisper:<size>, parakeet or openrouter[:<model>]"
+    )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("models", nargs="+", help="e.g. whisper:small.en whisper:base.en parakeet")
     parser.add_argument("--clips", default=settings.stt.save_audio_dir)
+    parser.add_argument("--language", default="", help="e.g. ka (default: STT_LANGUAGE)")
     parser.add_argument("-v", "--verbose", action="store_true", help="show every transcript")
     args = parser.parse_args()
 
@@ -88,7 +94,7 @@ def main() -> None:
         times = []
         for path, pcm, reference in clips:
             started = time.perf_counter()
-            text = stt.transcribe(pcm)
+            text = stt.transcribe(pcm, language=args.language)
             times.append(time.perf_counter() - started)
             e, n = word_errors(reference, text)
             errors, words = errors + e, words + n

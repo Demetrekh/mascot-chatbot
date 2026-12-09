@@ -1,8 +1,10 @@
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import ModelRequest, dynamic_prompt
 from langchain_core.messages import AIMessageChunk
 from langchain_openrouter import ChatOpenRouter
 from langgraph.checkpoint.memory import InMemorySaver
@@ -11,8 +13,8 @@ from app.config import LLMProvider, LLMSettings, OpenRouterSettings, settings
 from app.services.llm.echo import EchoAgent
 from app.services.llm.emotion import Emotion
 
-# The 14 product languages (CLAUDE.md). The reply language goes into the prompt; later the frontend
-# can choose it per connection (one cached agent per language).
+# The 14 product languages (CLAUDE.md), plus Georgian (the team can test it). The frontend chooses
+# one per connection, or "auto"; it goes into the system prompt per request (one agent for all).
 LANGUAGE_NAMES = {
     "en": "English",
     "ru": "Russian",
@@ -28,7 +30,9 @@ LANGUAGE_NAMES = {
     "no": "Norwegian",
     "ko": "Korean",
     "hi": "Hindi",
+    "ka": "Georgian",
 }
+AUTO_LANGUAGE = "auto"  # reply in whatever language the user speaks
 
 SYSTEM_PROMPT = """You are a friendly mascot talking with a person by voice.
 
@@ -61,17 +65,51 @@ Rules:
   previous message. Read it together with what they said just before and answer the whole
   thing.
 - Your reply is spoken aloud. Keep it short (1-3 sentences) and conversational.
+- Never write your reasoning or notes: output only the two tags and the reply. If the message
+  is unclear or garbled, just ask the user to repeat it.
 - No markdown, lists, emojis, code or URLs.
-- Always reply in {language} only, even if the user asks for another language. If asked about
-  other languages, say you can only talk in {language} for now.
+{language_rule}
 """
 
+FIXED_LANGUAGE_RULE = """- Always reply in {language} only, even if the user asks for another language. If asked about
+  other languages, say you can only talk in {language} for now."""
 
+AUTO_LANGUAGE_RULE = """- Reply in the language the user speaks (the language of their last message). If the user
+  switches language, switch with them. If it's unclear, reply in English."""
+
+
+def is_supported_language(code: str) -> bool:
+    return code == AUTO_LANGUAGE or code in LANGUAGE_NAMES
+
+
+@lru_cache
 def system_prompt(language: str) -> str:
-    """SYSTEM_PROMPT for a language code (see LANGUAGE_NAMES); unknown codes are used as is."""
-    return SYSTEM_PROMPT.format(
-        emotions=", ".join(Emotion), language=LANGUAGE_NAMES.get(language, language)
-    )
+    """SYSTEM_PROMPT for a language code (see LANGUAGE_NAMES) or "auto"; unknown codes are used
+    as is."""
+    if language == AUTO_LANGUAGE:
+        rule = AUTO_LANGUAGE_RULE
+    else:
+        rule = FIXED_LANGUAGE_RULE.format(language=LANGUAGE_NAMES.get(language, language))
+    return SYSTEM_PROMPT.format(emotions=", ".join(Emotion), language_rule=rule)
+
+
+@dataclass(frozen=True)
+class ReplyContext:
+    """Per-request settings for the reply agent (LangGraph runtime context)."""
+
+    language: str = ""  # a LANGUAGE_NAMES code, "auto", or "" (the default language)
+
+
+def _language_prompt(default_language: str) -> Any:
+    """Middleware: the system prompt is built per request, for the connection's language. The
+    memory (thread) is shared, so switching language mid-conversation keeps the history."""
+
+    @dynamic_prompt
+    def reply_prompt(request: ModelRequest) -> str:
+        context = request.runtime.context
+        return system_prompt(getattr(context, "language", "") or default_language)
+
+    return reply_prompt
 
 
 @lru_cache
@@ -96,24 +134,29 @@ def openrouter_llm(cfg: OpenRouterSettings, model: str | None = None, **kwargs: 
 def build_agent(
     llm_cfg: LLMSettings, openrouter_cfg: OpenRouterSettings, language: str = "en"
 ) -> Any:
-    """Real agent: conversation memory is kept per thread_id, in memory. Echo: offline stand-in."""
+    """Real agent: conversation memory is kept per thread_id, in memory. Echo: offline stand-in.
+    `language`: reply language when a request doesn't set one (see ReplyContext)."""
     if llm_cfg.provider == LLMProvider.ECHO:
         return EchoAgent(delay_ms=llm_cfg.echo_delay_ms)
     llm = openrouter_llm(openrouter_cfg)
     return create_agent(
         model=llm,
         tools=[],
-        system_prompt=system_prompt(language),
+        middleware=[_language_prompt(language)],
+        context_schema=ReplyContext,
         checkpointer=InMemorySaver(),
     )
 
 
-async def stream_reply(agent: Any, text: str, thread_id: str) -> AsyncIterator[str]:
+async def stream_reply(
+    agent: Any, text: str, thread_id: str, language: str = ""
+) -> AsyncIterator[str]:
     """Stream the reply text token by token. Only text from the model node is yielded
-    (not tool-call arguments or tool output)."""
+    (not tool-call arguments or tool output). `language`: see ReplyContext."""
     async for chunk, meta in agent.astream(
         {"messages": [{"role": "user", "content": text}]},
         config={"configurable": {"thread_id": thread_id}},
+        context=ReplyContext(language=language),
         stream_mode="messages",
     ):
         is_model_text = meta.get("langgraph_node") == "model" and isinstance(chunk, AIMessageChunk)

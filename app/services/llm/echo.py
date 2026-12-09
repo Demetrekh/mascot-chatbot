@@ -29,7 +29,7 @@ class EchoAgent:
         self._delay = delay_ms / 1000
         self._emotions = itertools.cycle(Emotion)
 
-    async def astream(self, input, config=None, stream_mode=None):
+    async def astream(self, input, config=None, stream_mode=None, context=None):
         text = input["messages"][-1]["content"]
         heard = _tidy(text)  # stands in for the LLM's mishearing correction
         reply = f"<heard>{heard}</heard><emotion>{next(self._emotions)}</emotion> You said: {heard}"

@@ -20,6 +20,8 @@ class ParakeetSTT(BatchSTT):
     conversation context is ignored (the LLM's <heard> correction still uses it).
     """
 
+    english_only = True  # parakeet-tdt-0.6b-v2
+
     def __init__(self, model: str, path: str, quantization: str, cpu_threads: int = 0) -> None:
         super().__init__(partials=None)
         options = ort.SessionOptions()
@@ -52,7 +54,9 @@ class ParakeetSTT(BatchSTT):
         self._model.recognize(np.zeros(16_000, dtype=np.float32), sample_rate=16_000)
         logger.info("parakeet warmed up in %.2f s", time.perf_counter() - started)
 
-    def transcribe(self, pcm: bytes, *, fast: bool = False, prompt: str = "") -> str:
+    def transcribe(
+        self, pcm: bytes, *, fast: bool = False, prompt: str = "", language: str = ""
+    ) -> str:
         audio = pcm16_to_float32(pcm)
         if audio.size == 0:
             return ""

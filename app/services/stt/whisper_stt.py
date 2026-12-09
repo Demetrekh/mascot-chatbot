@@ -4,7 +4,7 @@ import time
 import numpy as np
 from faster_whisper import WhisperModel
 
-from app.services.stt.base import BatchSTT, PartialConfig
+from app.services.stt.base import BatchSTT, PartialConfig, whisper_language
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ class FasterWhisperSTT(BatchSTT):
         started = time.perf_counter()
         segments, _ = self._model.transcribe(
             np.zeros(16_000, dtype=np.float32),
-            language=self._language,
+            language=whisper_language("", self._language),
             beam_size=1,
             vad_filter=False,  # silence would be cut away and nothing would be decoded
             without_timestamps=True,
@@ -78,25 +78,29 @@ class FasterWhisperSTT(BatchSTT):
         list(segments)  # segments are lazy; consume to actually run the model
         logger.info("faster-whisper warmed up in %.2f s", time.perf_counter() - started)
 
-    def transcribe(self, pcm: bytes, *, fast: bool = False, prompt: str = "") -> str:
+    def transcribe(
+        self, pcm: bytes, *, fast: bool = False, prompt: str = "", language: str = ""
+    ) -> str:
         audio = pcm16_to_float32(pcm)
         if audio.size == 0:
             return ""
         started = time.perf_counter()
-        text = self._decode(audio, fast, prompt)
+        text = self._decode(audio, fast, prompt, language)
         logger.info(
-            "whisper %s: %.2f s for %.1f s of audio -> %r",
-            "fast " if fast else "final",
+            "whisper %s [%s]: %.2f s for %.1f s of audio -> %r",
+            "fast" if fast else "final",
+            whisper_language(language, self._language) or "auto",
             time.perf_counter() - started,
             audio.size / 16_000,
             text[:60],
         )
         return text
 
-    def _decode(self, audio: np.ndarray, fast: bool, prompt: str = "") -> str:
+    def _decode(self, audio: np.ndarray, fast: bool, prompt: str = "", language: str = "") -> str:
         segments, _ = self._model.transcribe(
             audio,
-            language=self._language,
+            # None: detect (English-only ".en" models always use English)
+            language=whisper_language(language, self._language),
             beam_size=1 if fast else self._beam_size,
             # One decode only. The default retries at 5 higher temperatures when the result looks
             # unreliable (typical on noisy audio) -> up to 6x the time.

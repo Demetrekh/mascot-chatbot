@@ -22,6 +22,9 @@ class STTProvider(StrEnum):
 
 class STTSettings(BaseModel):
     provider: STTProvider = STTProvider.FASTER_WHISPER
+    # STT_LANGUAGE: default for connections that don't choose one (the frontend can, per
+    # connection). A code from LANGUAGE_NAMES (app/services/llm/agent.py) or "auto": Whisper
+    # detects the language and the bot replies in it. Parakeet and Vosk are English only.
     language: str = "en"
 
     # Partials for batch providers (re-transcribe the growing buffer). Streaming providers ignore these.
@@ -49,6 +52,9 @@ class STTSettings(BaseModel):
 
     # Hosted STT via OpenRouter (STT_PROVIDER=openrouter or STT_HYBRID_FINAL=openrouter)
     openrouter_model: str = "openai/whisper-large-v3-turbo"  # STT_OPENROUTER_MODEL
+    # STT_OPENROUTER_LANGUAGE_MODELS: other models for some languages (turbo is weak on rare ones),
+    # e.g. "ka=<model id>, hi=<model id>". Compare first with scripts/bench_stt.py.
+    openrouter_language_models: str = ""
     # STT_OPENROUTER_PROVIDER: e.g. groq (honours the context prompt); empty = OpenRouter's choice
     openrouter_provider: str = ""
     # STT_OPENROUTER_TIMEOUT_S: a few seconds of audio normally take ~1 s; after this the

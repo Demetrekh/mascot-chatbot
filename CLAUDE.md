@@ -15,7 +15,8 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
 - **STT**: switchable via `STT_PROVIDER` in `.env` (`app/config.py`, `app/services/stt/`): `faster_whisper`
   (default, transcribes on speech_end), `vosk` (streaming partials), `parakeet` (NVIDIA Parakeet
   TDT via `onnx-asr`, no 30 s window), `openrouter` (hosted whisper-large-v3-turbo, very cheap; no
-  model lock; on failure `STT_OPENROUTER_FALLBACK` local model, cooldown before retry) or `hybrid` (Vosk live + `STT_HYBRID_FINAL` whisper|parakeet|openrouter).
+  model lock; on failure `STT_OPENROUTER_FALLBACK` local model, cooldown before retry;
+  `STT_OPENROUTER_LANGUAGE_MODELS` per language, e.g. for Georgian where turbo fails) or `hybrid` (Vosk live + `STT_HYBRID_FINAL` whisper|parakeet|openrouter).
   Compare models: `STT_SAVE_AUDIO=true` → fix `recordings/*.txt` → `scripts/bench_stt.py`. Free/local; models in `models/`. The bot's last reply is
   passed as session `context` (Whisper `initial_prompt`) to bias recognition.
   Batch providers can emit partials (`STT_PARTIALS=true`: background re-transcription, fast mode).
@@ -26,7 +27,8 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   `<emotion>X</emotion>` tag parsed from the stream (not structured output: that would block streaming).
   Before it, `<heard>…</heard>` = transcript with misheard words fixed (same call, ~no extra delay);
   sent as `transcript_corrected` after the raw final transcript, which is shown first.
-  Reply language = `STT_LANGUAGE` in the prompt (`system_prompt()`); later per connection.
+  Language per connection: frontend dropdown → `set_language` (code or `auto`; default `STT_LANGUAGE`)
+  → STT language + system prompt built per request (`dynamic_prompt` + `ReplyContext`; memory kept on switch).
   Emotion set in `emotion.py` is a placeholder until the Rive state machine is designed.
   `LLM_PROVIDER=echo`: offline stand-in (streams "You said: …", cycles emotions) for frontend testing.
 - **Turn detection** (`app/services/turn/`, `TURN_DETECTOR=true`): during speech, audio is queued in
@@ -34,7 +36,8 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   detect_sentence agent (`create_agent` + `ChatOpenRouter`, streamed, decides on first token) says
   COMPLETE/INCOMPLETE. COMPLETE → `turn_detected` + reply before VAD speech_end. Echo → heuristic.
   Batch STT decodes one at a time (`BatchSTT.run` lock; stale jobs skipped); on speech_end a turn
-  check covering the audio is reused. Utterances finalize in background tasks, in order.
+  check covering the audio is reused. Utterances finalize in background tasks, sent in order
+  (hosted STT, `serialize=False`: transcribed in parallel so delays don't pile up).
   Hold + merge (`TURN_HOLD_MS`): reply LLM starts at once, but output waits if the text looks
   INCOMPLETE (punctuation first, LLM detector only if unclear); speech before it's shown (even
   if still transcribing) pauses it; the continuation replaces it (memory keeps part 1) and is
@@ -47,7 +50,8 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
 
 ## Languages
 MVP: English only. Full product must support 14: en, ru, es, de, fr, it, br (Portuguese–Brazil), tr, cs, fi,
-sv, no, ko, hi. Keep this in mind when choosing STT/TTS models.
+sv, no, ko, hi. Keep this in mind when choosing STT/TTS models. Georgian (ka) is added as the team's
+test language (low-resource: a good stress test). Parakeet, Vosk and Kokoro are not multilingual enough.
 
 ## Principles
 - Streaming end-to-end; minimize time-to-first-audio.

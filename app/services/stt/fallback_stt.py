@@ -29,13 +29,20 @@ class FallbackSTT(BatchSTT):
         except Exception:
             logger.exception("STT warm-up failed; %s", self._trip())
 
-    def transcribe(self, pcm: bytes, *, fast: bool = False, prompt: str = "") -> str:
-        if time.monotonic() >= self._skip_until:
+    def transcribe(
+        self, pcm: bytes, *, fast: bool = False, prompt: str = "", language: str = ""
+    ) -> str:
+        # An English-only fallback would turn another language into English nonsense: then the
+        # primary is the only option (no cooldown skip) and its error is passed on.
+        no_fallback = self._fallback.english_only and language not in ("", "en", "auto")
+        if no_fallback or time.monotonic() >= self._skip_until:
             try:
-                return self._primary.run(pcm, fast=fast, prompt=prompt) or ""
+                return self._primary.run(pcm, fast=fast, prompt=prompt, language=language) or ""
             except Exception:
+                if no_fallback:
+                    raise
                 logger.exception("STT failed; %s", self._trip())
-        return self._fallback.run(pcm, fast=fast, prompt=prompt) or ""
+        return self._fallback.run(pcm, fast=fast, prompt=prompt, language=language) or ""
 
     def _trip(self) -> str:
         """Skip the primary for the cooldown; returns the log message."""

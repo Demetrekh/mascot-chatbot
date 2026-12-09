@@ -131,6 +131,26 @@
             cursor: pointer;
         }
 
+        #controls {
+            display: flex;
+            gap: 0.8rem;
+            align-items: center;
+            margin-top: 1.5rem;
+        }
+
+        #controls button {
+            margin-top: 0;
+        }
+
+        #language-select {
+            padding: 0.8rem;
+            font-size: 1rem;
+            border-radius: 6px;
+            border: 1px solid #455a64;
+            background: #1e2a3a;
+            color: white;
+        }
+
         button.stop {
             background: #455a64;
         }
@@ -147,7 +167,28 @@
 <div id="level-meter"><div id="level-bar"></div><div id="level-gate"></div></div>
 <div id="level-text"></div>
 <div id="transcript-box"></div>
-<button id="start-btn">Start</button>
+<div id="controls">
+    <!-- "auto": STT detects the spoken language and the bot replies in it -->
+    <select id="language-select" title="Language you speak (and the bot replies in)">
+        <option value="auto">Auto-detect</option>
+        <option value="en">English</option>
+        <option value="ka">Georgian</option>
+        <option value="ru">Russian</option>
+        <option value="es">Spanish</option>
+        <option value="de">German</option>
+        <option value="fr">French</option>
+        <option value="it">Italian</option>
+        <option value="br">Portuguese (Brazil)</option>
+        <option value="tr">Turkish</option>
+        <option value="cs">Czech</option>
+        <option value="fi">Finnish</option>
+        <option value="sv">Swedish</option>
+        <option value="no">Norwegian</option>
+        <option value="ko">Korean</option>
+        <option value="hi">Hindi</option>
+    </select>
+    <button id="start-btn">Start</button>
+</div>
 <!-- VAD dependencies (CDN, no bundler needed) -->
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.wasm.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.31/dist/bundle.min.js"></script>
@@ -176,6 +217,8 @@
     const transcriptEl = document.getElementById("transcript-box");
     const mascotEl = document.getElementById("mascot-area");
     const startBtn = document.getElementById("start-btn");
+    const languageSelect = document.getElementById("language-select");
+    languageSelect.value = localStorage.getItem("language") || "en";   // remembered choice
     let ws = null;
     let vadInstance = null;
     let isSpeaking = false;   // true while the user is talking (see processFrame)
@@ -502,6 +545,7 @@
         ws = new WebSocket(WS_URL);
         ws.binaryType = "arraybuffer";
         ws.onopen = () => {
+            sendLanguage();   // first message: before any audio, also after a reconnect
             if (connectionLost) log("Reconnected", "msg-info");
             connectionLost = false;
             setStatus(listening ? "Connected - listening..." : "Connected");
@@ -664,6 +708,20 @@
         startBtn.textContent = listening ? "Stop" : "Start";
         startBtn.classList.toggle("stop", listening);
     }
+
+    // ── Language ────────────────────────────────────────────────────
+    // Sent per connection; the server applies it from the next utterance and keeps the chat memory.
+    function sendLanguage() {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({type: "set_language", language: languageSelect.value}));
+        }
+    }
+
+    languageSelect.addEventListener("change", () => {
+        localStorage.setItem("language", languageSelect.value);
+        sendLanguage();
+        log(`Language: ${languageSelect.selectedOptions[0].text}`, "msg-info");
+    });
 
     startBtn.addEventListener("click", async () => {
         startBtn.disabled = true;
