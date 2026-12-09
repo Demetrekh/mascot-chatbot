@@ -18,6 +18,9 @@ class HybridSTT(STT):
         self._live = live
         self._final = final
 
+    def warm_up(self) -> None:
+        self._final.warm_up()
+
     def create_session(self, context: str = "") -> STTSession:
         return _HybridSession(self._live.create_session(), self._final, context)
 

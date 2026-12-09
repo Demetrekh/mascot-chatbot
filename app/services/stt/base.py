@@ -42,6 +42,10 @@ class STTSession(ABC):
 class STT(ABC):
     """A loaded STT model. Shared across connections; each utterance gets its own session."""
 
+    def warm_up(self) -> None:
+        """Called once at startup (blocking, in a thread). Local models warm up when loaded;
+        hosted ones override this to open the connection before the first real utterance."""
+
     @abstractmethod
     def create_session(self, context: str = "") -> STTSession:
         """`context`: initial `STTSession.context` (see there)."""

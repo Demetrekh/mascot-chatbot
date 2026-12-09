@@ -52,6 +52,13 @@ class OpenRouterSTT(BatchSTT):
         )
         logger.info("openrouter STT: model=%s provider=%s", model, provider or "OpenRouter default")
 
+    def warm_up(self) -> None:
+        """One tiny request (0.5 s of silence, ~$0.0000015): opens the TLS connection and lets
+        OpenRouter pick a provider, so the first real sentence isn't the slow one."""
+        started = time.perf_counter()
+        self.transcribe(bytes(16_000))
+        logger.info("openrouter STT warmed up in %.2f s", time.perf_counter() - started)
+
     def transcribe(self, pcm: bytes, *, fast: bool = False, prompt: str = "") -> str:
         if not pcm:
             return ""

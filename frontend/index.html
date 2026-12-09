@@ -492,6 +492,7 @@
     // ── WebSocket ───────────────────────────────────────────────────
     const RECONNECT_DELAY_MS = 2000;
     let reconnectTimer = null;
+    let connectionLost = false;   // logged once per outage
 
     function connectWS() {
         if (reconnectTimer) {
@@ -501,16 +502,18 @@
         ws = new WebSocket(WS_URL);
         ws.binaryType = "arraybuffer";
         ws.onopen = () => {
+            if (connectionLost) log("Reconnected", "msg-info");
+            connectionLost = false;
             setStatus(listening ? "Connected - listening..." : "Connected");
             mascotEl.className = "listening";
         };
-        ws.onerror = (err) => {
-            console.error("WebSocket error:", err);
-            log("Connection error", "msg-info");
-        };
+        // Every failed retry fires onerror + onclose; log the loss once, not per retry.
+        ws.onerror = (err) => console.error("WebSocket error:", err);
 
         ws.onclose = () => {
-            setStatus("Disconnected, reconnecting...");
+            if (!connectionLost) log("Connection lost (server stopped or restarting?), reconnecting...", "msg-info");
+            connectionLost = true;
+            setStatus("Reconnecting...");
             mascotEl.className = "";
             reconnectTimer = setTimeout(connectWS, RECONNECT_DELAY_MS);
         };
