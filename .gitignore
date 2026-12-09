@@ -36,6 +36,8 @@ models/
 *.wav
 *.mp3
 !assets/**/*.wav
+# STT_SAVE_AUDIO test clips (your voice + transcripts)
+recordings/
 
 # Local Qdrant storage
 qdrant_storage/

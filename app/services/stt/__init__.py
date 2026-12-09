@@ -23,11 +23,31 @@ def get_stt() -> STT:
             return _whisper(cfg, partials)
         case STTProvider.VOSK:
             return _vosk(cfg)
+        case STTProvider.PARAKEET:
+            return _parakeet(cfg)
         case STTProvider.HYBRID:
             from app.services.stt.hybrid_stt import HybridSTT
 
-            return HybridSTT(live=_vosk(cfg), final=_whisper(cfg, partials=None))
+            match cfg.hybrid_final:
+                case "parakeet":
+                    final = _parakeet(cfg)
+                case "whisper":
+                    final = _whisper(cfg, partials=None)
+                case other:
+                    raise ValueError(f"Unknown STT_HYBRID_FINAL: {other!r} (whisper | parakeet)")
+            return HybridSTT(live=_vosk(cfg), final=final)
     raise ValueError(f"Unknown STT provider: {cfg.provider}")
+
+
+def _parakeet(cfg: STTSettings) -> BatchSTT:
+    from app.services.stt.parakeet_stt import ParakeetSTT
+
+    return ParakeetSTT(
+        model=cfg.parakeet_model,
+        path=cfg.parakeet_path,
+        quantization=cfg.parakeet_quantization,
+        cpu_threads=cfg.parakeet_cpu_threads,
+    )
 
 
 def _whisper(cfg: STTSettings, partials: PartialConfig | None) -> BatchSTT:

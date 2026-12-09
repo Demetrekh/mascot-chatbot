@@ -52,6 +52,7 @@ from app.config import STT_SAMPLE_RATE, settings
 from app.services.llm import Emotion, Heard, get_agent, split_emotion, split_heard, stream_reply
 from app.services.stt import STT, BatchSTT, STTSession, get_stt
 from app.services.stt.filters import is_noise_transcript
+from app.services.stt.recordings import save_utterance
 from app.services.turn import TurnDetector, TurnTracker, get_turn_detector, quick_completeness
 
 logger = logging.getLogger(__name__)
@@ -158,6 +159,7 @@ async def talk(
     tracker: TurnTracker | None = None
     last_partial = ""
     audio_bytes = 0  # received in the current utterance
+    recorded = bytearray()  # current utterance audio, kept only with STT_SAVE_AUDIO
     reply: _Reply | None = None
     last_reply = ""  # the bot's last shown reply: STT context for the next utterance
     hold_s = settings.turn.hold_ms / 1000
@@ -276,7 +278,9 @@ async def talk(
         final_tasks.add(last_final)
         last_final.add_done_callback(final_tasks.discard)
 
-    async def final_text(ending: STTSession, ending_tracker: TurnTracker | None, size: int) -> str:
+    async def final_text(
+        ending: STTSession, ending_tracker: TurnTracker | None, size: int, clip: bytes = b""
+    ) -> str:
         started = time.perf_counter()
         text, source = None, type(stt).__name__
         if ending_tracker is not None:
@@ -296,6 +300,9 @@ async def talk(
             time.perf_counter() - started,
             size / (STT_SAMPLE_RATE * 2),
         )
+        if clip:
+            path = await asyncio.to_thread(save_utterance, settings.stt.save_audio_dir, clip, text)
+            logger.info("saved clip %s", path.name)
         return text
 
     async def transcribe_so_far(pcm: bytes, wanted: Callable[[], bool]) -> str | None:
@@ -308,6 +315,7 @@ async def talk(
         nonlocal session, tracker, last_partial, audio_bytes
         close_tracker()
         session, last_partial, audio_bytes = stt.create_session(context=stt_context()), "", 0
+        recorded.clear()
         if reply is not None and not reply.shown:
             reply.pause()  # user speaks again before seeing the reply: maybe a continuation
         if detector is None or not settings.turn.detector:
@@ -348,6 +356,8 @@ async def talk(
                 if session is None:
                     start_utterance()
                 audio_bytes += len(chunk)
+                if settings.stt.save_audio:
+                    recorded.extend(chunk)
                 if tracker is not None:
                     tracker.add(chunk)
                 partial = await session.feed(chunk)
@@ -373,9 +383,12 @@ async def talk(
                     if session is None:  # nothing heard, or the detector already ended it
                         continue
                     ending, ending_tracker, size = session, tracker, audio_bytes
+                    clip = bytes(recorded) if settings.stt.save_audio else b""
                     session, tracker = None, None
                     logger.info("speech_end received (%.1f s of audio)", size / 32_000)
-                    end_utterance(lambda e=ending, t=ending_tracker, s=size: final_text(e, t, s))
+                    end_utterance(
+                        lambda e=ending, t=ending_tracker, s=size, c=clip: final_text(e, t, s, c)
+                    )
                 case "speech_cancel":
                     close_tracker()
                     session, last_partial = None, ""

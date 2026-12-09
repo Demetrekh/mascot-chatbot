@@ -24,6 +24,7 @@ dependencies = [
     # STT (local, free; selected via STT_PROVIDER)
     "faster-whisper>=1.1",           # utterance-based
     "vosk>=0.3.45",                  # streaming
+    "onnx-asr[cpu,hub]>=0.12",       # NVIDIA Parakeet (ONNX, CPU)
 
     # Streaming API
     "fastapi>=0.115",

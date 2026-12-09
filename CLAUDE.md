@@ -13,8 +13,9 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   (adaptive noise floor + margin) in `processFrame()`, so distant voices don't trigger; needs AGC off.
   Server drops hallucinated transcripts ("Thank you.") via `app/services/stt/filters.py`.
 - **STT**: switchable via `STT_PROVIDER` in `.env` (`app/config.py`, `app/services/stt/`): `faster_whisper`
-  (default, transcribes on speech_end), `vosk` (streaming partials) or `hybrid` (Vosk live + Whisper
-  final; best on CPU with `*.en` models). Free/local; models in `models/`. The bot's last reply is
+  (default, transcribes on speech_end), `vosk` (streaming partials), `parakeet` (NVIDIA Parakeet
+  TDT via `onnx-asr`, no 30 s window) or `hybrid` (Vosk live + `STT_HYBRID_FINAL` whisper|parakeet).
+  Compare models: `STT_SAVE_AUDIO=true` → fix `recordings/*.txt` → `scripts/bench_stt.py`. Free/local; models in `models/`. The bot's last reply is
   passed as session `context` (Whisper `initial_prompt`) to bias recognition.
   Batch providers can emit partials (`STT_PARTIALS=true`: background re-transcription, fast mode).
   New provider: batch model → subclass `BatchSTT` (implement `transcribe`); streaming model → subclass

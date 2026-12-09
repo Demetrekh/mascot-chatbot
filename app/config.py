@@ -14,8 +14,9 @@ ENV_FILE = os.getenv("MASCOT_ENV_FILE", ".env") or None
 class STTProvider(StrEnum):
     FASTER_WHISPER = "faster_whisper"  # batch: transcribes on speech_end (optional partials)
     VOSK = "vosk"  # true streaming, partial transcripts while the user speaks
-    # Vosk for live partials/turn checks + faster-whisper (STT_WHISPER_MODEL) for the final text
+    # Vosk for live partials/turn checks + a batch model for the final text (STT_HYBRID_FINAL)
     HYBRID = "hybrid"
+    PARAKEET = "parakeet"  # batch: NVIDIA Parakeet TDT via onnx-asr (fast + accurate on CPU)
 
 
 class STTSettings(BaseModel):
@@ -41,6 +42,22 @@ class STTSettings(BaseModel):
     drop_hallucinations: bool = True
 
     vosk_model_path: str = "models/vosk-model-small-en-us-0.15"
+
+    hybrid_final: str = (
+        "whisper"  # STT_HYBRID_FINAL: final-text model for hybrid: whisper | parakeet
+    )
+
+    parakeet_model: str = "nemo-parakeet-tdt-0.6b-v2"  # STT_PARAKEET_MODEL (v2 = English only)
+    parakeet_quantization: str = "int8"  # STT_PARAKEET_QUANTIZATION: int8 (CPU) | empty = fp32
+    # STT_PARAKEET_PATH: downloaded here on first start; loaded from here afterwards. If a download
+    # was interrupted, delete this folder so it downloads again.
+    parakeet_path: str = "models/parakeet-tdt-0.6b-v2"
+    parakeet_cpu_threads: int = 0  # STT_PARAKEET_CPU_THREADS: 0 = onnxruntime default
+
+    # STT_SAVE_AUDIO: save each utterance as WAV + a .txt with what STT heard, for benchmarks
+    # (scripts/bench_stt.py). Correct the .txt to what you actually said.
+    save_audio: bool = False
+    save_audio_dir: str = "recordings"
 
 
 class LLMProvider(StrEnum):
