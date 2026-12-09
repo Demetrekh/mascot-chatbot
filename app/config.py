@@ -53,8 +53,8 @@ class STTSettings(BaseModel):
     # Hosted STT via OpenRouter (STT_PROVIDER=openrouter or STT_HYBRID_FINAL=openrouter)
     openrouter_model: str = "openai/whisper-large-v3-turbo"  # STT_OPENROUTER_MODEL
     # STT_OPENROUTER_LANGUAGE_MODELS: other models for some languages (turbo is weak on rare ones),
-    # e.g. "ka=<model id>, hi=<model id>". Compare first with scripts/bench_stt.py.
-    openrouter_language_models: str = ""
+    # as JSON: {"ka": "openai/whisper-large-v3"}. Compare first with scripts/bench_stt.py.
+    openrouter_language_models: dict[str, str] = {}
     # STT_OPENROUTER_PROVIDER: e.g. groq (honours the context prompt); empty = OpenRouter's choice
     openrouter_provider: str = ""
     # STT_OPENROUTER_TIMEOUT_S: a few seconds of audio normally take ~1 s; after this the

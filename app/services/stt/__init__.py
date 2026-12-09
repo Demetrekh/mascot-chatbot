@@ -47,7 +47,7 @@ def get_stt() -> STT:
 
 def _openrouter(cfg: STTSettings, with_fallback: bool = True) -> BatchSTT:
     """OpenRouter STT, wrapped with a local fallback model (STT_OPENROUTER_FALLBACK)."""
-    from app.services.stt.openrouter_stt import OpenRouterSTT, parse_language_models
+    from app.services.stt.openrouter_stt import OpenRouterSTT
 
     key = settings.openrouter.api_key
     if key is None:
@@ -58,7 +58,7 @@ def _openrouter(cfg: STTSettings, with_fallback: bool = True) -> BatchSTT:
         language=cfg.language,
         provider=cfg.openrouter_provider,
         timeout_s=cfg.openrouter_timeout_s,
-        language_models=parse_language_models(cfg.openrouter_language_models),
+        language_models=cfg.openrouter_language_models,
     )
     if not with_fallback:
         return hosted

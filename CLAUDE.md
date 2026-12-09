@@ -16,7 +16,7 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   (default, transcribes on speech_end), `vosk` (streaming partials), `parakeet` (NVIDIA Parakeet
   TDT via `onnx-asr`, no 30 s window), `openrouter` (hosted whisper-large-v3-turbo, very cheap; no
   model lock; on failure `STT_OPENROUTER_FALLBACK` local model, cooldown before retry;
-  `STT_OPENROUTER_LANGUAGE_MODELS` per language, e.g. for Georgian where turbo fails) or `hybrid` (Vosk live + `STT_HYBRID_FINAL` whisper|parakeet|openrouter).
+  `STT_OPENROUTER_LANGUAGE_MODELS` JSON {"ka": "<model>"}: model per language, turbo is weak on rare ones) or `hybrid` (Vosk live + `STT_HYBRID_FINAL` whisper|parakeet|openrouter).
   Compare models: `STT_SAVE_AUDIO=true` → fix `recordings/*.txt` → `scripts/bench_stt.py`. Free/local; models in `models/`. The bot's last reply is
   passed as session `context` (Whisper `initial_prompt`) to bias recognition.
   Batch providers can emit partials (`STT_PARTIALS=true`: background re-transcription, fast mode).

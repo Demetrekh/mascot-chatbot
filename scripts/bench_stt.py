@@ -64,7 +64,7 @@ def build(spec: str) -> BatchSTT:
         from app.services.stt import _openrouter
 
         if arg:
-            cfg = cfg.model_copy(update={"openrouter_model": arg, "openrouter_language_models": ""})
+            cfg = cfg.model_copy(update={"openrouter_model": arg, "openrouter_language_models": {}})
         stt = _openrouter(cfg, with_fallback=False)  # measure OpenRouter itself
         stt.transcribe(bytes(32_000))  # warm-up: opens the HTTPS connection
         return stt

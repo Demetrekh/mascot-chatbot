@@ -24,12 +24,6 @@ def pcm16_to_wav(pcm: bytes) -> bytes:
     return buffer.getvalue()
 
 
-def parse_language_models(text: str) -> dict[str, str]:
-    """ "ka=openai/whisper-large-v3, hi=..." (STT_OPENROUTER_LANGUAGE_MODELS) -> {"ka": ...}."""
-    pairs = (item.split("=", 1) for item in text.split(",") if "=" in item)
-    return {code.strip(): model.strip() for code, model in pairs if code.strip() and model.strip()}
-
-
 class OpenRouterSTT(BatchSTT):
     """Hosted transcription via OpenRouter (e.g. openai/whisper-large-v3-turbo).
 
