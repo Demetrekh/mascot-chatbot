@@ -45,19 +45,34 @@ def get_stt() -> STT:
     raise ValueError(f"Unknown STT provider: {cfg.provider}")
 
 
-def _openrouter(cfg: STTSettings) -> BatchSTT:
+def _openrouter(cfg: STTSettings, with_fallback: bool = True) -> BatchSTT:
+    """OpenRouter STT, wrapped with a local fallback model (STT_OPENROUTER_FALLBACK)."""
     from app.services.stt.openrouter_stt import OpenRouterSTT
 
     key = settings.openrouter.api_key
     if key is None:
         raise ValueError("OPENROUTER_API_KEY is not set (required for OpenRouter STT)")
-    return OpenRouterSTT(
+    hosted = OpenRouterSTT(
         api_key=key.get_secret_value(),
         model=cfg.openrouter_model,
         language=cfg.language,
         provider=cfg.openrouter_provider,
         timeout_s=cfg.openrouter_timeout_s,
     )
+    if not with_fallback:
+        return hosted
+    match cfg.openrouter_fallback:
+        case "parakeet":
+            fallback = _parakeet(cfg)
+        case "whisper":
+            fallback = _whisper(cfg, partials=None)
+        case "none" | "":
+            return hosted
+        case other:
+            raise ValueError(f"Unknown STT_OPENROUTER_FALLBACK: {other!r} (parakeet|whisper|none)")
+    from app.services.stt.fallback_stt import FallbackSTT
+
+    return FallbackSTT(hosted, fallback, cooldown_s=cfg.openrouter_fallback_cooldown_s)
 
 
 def _parakeet(cfg: STTSettings) -> BatchSTT:

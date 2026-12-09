@@ -62,7 +62,7 @@ def build(spec: str) -> BatchSTT:
     if name == "openrouter":
         from app.services.stt import _openrouter
 
-        stt = _openrouter(cfg)
+        stt = _openrouter(cfg, with_fallback=False)  # measure OpenRouter itself
         stt.transcribe(bytes(32_000))  # warm-up: opens the HTTPS connection
         return stt
     raise SystemExit(f"unknown model {spec!r}: use whisper:<size>, parakeet or openrouter")

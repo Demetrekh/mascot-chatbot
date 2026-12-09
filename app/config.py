@@ -51,7 +51,12 @@ class STTSettings(BaseModel):
     openrouter_model: str = "openai/whisper-large-v3-turbo"  # STT_OPENROUTER_MODEL
     # STT_OPENROUTER_PROVIDER: e.g. groq (honours the context prompt); empty = OpenRouter's choice
     openrouter_provider: str = ""
-    openrouter_timeout_s: float = 15.0  # STT_OPENROUTER_TIMEOUT_S
+    # STT_OPENROUTER_TIMEOUT_S: a few seconds of audio normally take ~1 s; after this the
+    # fallback takes over (keep it short, the user is waiting)
+    openrouter_timeout_s: float = 5.0
+    # STT_OPENROUTER_FALLBACK: local model used when OpenRouter fails: parakeet | whisper | none
+    openrouter_fallback: str = "parakeet"
+    openrouter_fallback_cooldown_s: float = 30.0  # STT_OPENROUTER_FALLBACK_COOLDOWN_S
 
     parakeet_model: str = "nemo-parakeet-tdt-0.6b-v2"  # STT_PARAKEET_MODEL (v2 = English only)
     parakeet_quantization: str = "int8"  # STT_PARAKEET_QUANTIZATION: int8 (CPU) | empty = fp32
