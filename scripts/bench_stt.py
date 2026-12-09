@@ -2,11 +2,12 @@
 
 1. Record clips: STT_SAVE_AUDIO=true in .env, restart, talk normally. Each utterance is saved to
    recordings/ as .wav + .txt (what STT heard). Fix every .txt to what you actually said.
-2. Run:  uv run python scripts/bench_stt.py whisper:small.en whisper:base.en parakeet
+2. Run:  uv run python scripts/bench_stt.py whisper:small.en parakeet openrouter
    Optional: --clips <folder> (default: recordings).
 
 Models: whisper:<size> (faster-whisper, int8, settings from STT_WHISPER_*), parakeet
-(STT_PARAKEET_*). Each model is loaded and warmed up before timing; clips run one by one.
+(STT_PARAKEET_*), openrouter (hosted, STT_OPENROUTER_*; uses OPENROUTER_API_KEY, costs a
+little). Each model is loaded and warmed up before timing; clips run one by one.
 """
 
 import argparse
@@ -58,7 +59,13 @@ def build(spec: str) -> BatchSTT:
             quantization=cfg.parakeet_quantization,
             cpu_threads=cfg.parakeet_cpu_threads,
         )
-    raise SystemExit(f"unknown model {spec!r}: use whisper:<size> or parakeet")
+    if name == "openrouter":
+        from app.services.stt import _openrouter
+
+        stt = _openrouter(cfg)
+        stt.transcribe(bytes(32_000))  # warm-up: opens the HTTPS connection
+        return stt
+    raise SystemExit(f"unknown model {spec!r}: use whisper:<size>, parakeet or openrouter")
 
 
 def main() -> None:

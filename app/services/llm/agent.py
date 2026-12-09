@@ -11,7 +11,26 @@ from app.config import LLMProvider, LLMSettings, OpenRouterSettings, settings
 from app.services.llm.echo import EchoAgent
 from app.services.llm.emotion import Emotion
 
-SYSTEM_PROMPT = f"""You are a friendly mascot talking with a person by voice.
+# The 14 product languages (CLAUDE.md). The reply language goes into the prompt; later the frontend
+# can choose it per connection (one cached agent per language).
+LANGUAGE_NAMES = {
+    "en": "English",
+    "ru": "Russian",
+    "es": "Spanish",
+    "de": "German",
+    "fr": "French",
+    "it": "Italian",
+    "br": "Brazilian Portuguese",
+    "tr": "Turkish",
+    "cs": "Czech",
+    "fi": "Finnish",
+    "sv": "Swedish",
+    "no": "Norwegian",
+    "ko": "Korean",
+    "hi": "Hindi",
+}
+
+SYSTEM_PROMPT = """You are a friendly mascot talking with a person by voice.
 
 The user's messages come from speech recognition, which sometimes mishears words.
 
@@ -22,17 +41,26 @@ Rules:
   "can you here me" -> "can you hear me"). Otherwise keep the user's words exactly; only fix
   capitalization and punctuation. Never answer, shorten or rephrase inside <heard>.
 - Then exactly one emotion tag, <emotion>X</emotion>, where X is one of:
-  {", ".join(Emotion)}. Choose the emotion that fits your reply. Then write the reply.
+  {emotions}. Choose the emotion that fits your reply. Then write the reply.
 - Reply to what the user meant (the <heard> text).
 - Your reply is spoken aloud. Keep it short (1-3 sentences) and conversational.
 - No markdown, lists, emojis, code or URLs.
+- Always reply in {language} only, even if the user asks for another language. If asked about
+  other languages, say you can only talk in {language} for now.
 """
+
+
+def system_prompt(language: str) -> str:
+    """SYSTEM_PROMPT for a language code (see LANGUAGE_NAMES); unknown codes are used as is."""
+    return SYSTEM_PROMPT.format(
+        emotions=", ".join(Emotion), language=LANGUAGE_NAMES.get(language, language)
+    )
 
 
 @lru_cache
 def get_agent() -> Any:
     """The configured agent (created once)."""
-    return build_agent(settings.llm, settings.openrouter)
+    return build_agent(settings.llm, settings.openrouter, settings.stt.language)
 
 
 def openrouter_llm(cfg: OpenRouterSettings, model: str | None = None, **kwargs: Any) -> Any:
@@ -48,7 +76,9 @@ def openrouter_llm(cfg: OpenRouterSettings, model: str | None = None, **kwargs: 
     )
 
 
-def build_agent(llm_cfg: LLMSettings, openrouter_cfg: OpenRouterSettings) -> Any:
+def build_agent(
+    llm_cfg: LLMSettings, openrouter_cfg: OpenRouterSettings, language: str = "en"
+) -> Any:
     """Real agent: conversation memory is kept per thread_id, in memory. Echo: offline stand-in."""
     if llm_cfg.provider == LLMProvider.ECHO:
         return EchoAgent(delay_ms=llm_cfg.echo_delay_ms)
@@ -56,7 +86,7 @@ def build_agent(llm_cfg: LLMSettings, openrouter_cfg: OpenRouterSettings) -> Any
     return create_agent(
         model=llm,
         tools=[],
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=system_prompt(language),
         checkpointer=InMemorySaver(),
     )
 

@@ -60,21 +60,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["talk"])
 
 
-async def _reply(
-    ws: WebSocket, agent: Any, text: str, thread_id: str, release: asyncio.Event
-) -> str:
+async def _reply(ws: WebSocket, agent: Any, text: str, thread_id: str, state: "_Reply") -> str:
     """Stream one reply to the client; return its full text ("" on failure). Cancelled on
     interrupt.
 
-    The LLM starts at once, but nothing is sent before `release` is set (see TURN_HOLD_MS):
-    the stream just pauses. Cancelling a reply that was never released leaves only the user's
+    The LLM starts at once, but nothing is sent while `state.release` is clear (hold, or the
+    user speaking again before the first piece went out): the stream just pauses. Cancelling a reply that was never released leaves only the user's
     message in the conversation memory (the unseen answer is not saved), so a continuation
     is answered together with it.
     """
 
     async def send(msg: dict) -> None:
-        if not release.is_set():
-            await release.wait()
+        if not state.release.is_set():
+            await state.release.wait()
+        state.sent = True  # set before the await: from here on the reply counts as shown
         await ws.send_json(msg)
 
     async def without_heard(raw: AsyncIterator[str]) -> AsyncIterator[str]:
@@ -117,21 +116,25 @@ HOLD_DETECTOR_TIMEOUT_S = 1.0
 
 
 class _Reply:
-    """A running reply; its output is sent once `release` is set (at once, or after a hold)."""
+    """A running reply; its output is sent while `release` is set (at once, or after a hold).
+    It counts as shown only once its first piece was actually sent (`sent`): the LLM may still
+    be thinking when the user starts the next sentence."""
 
-    def __init__(self, text: str, task: asyncio.Task, release: asyncio.Event) -> None:
+    def __init__(self, text: str) -> None:
         self.text = text
-        self.task = task
-        self.release = release
+        self.task: asyncio.Task | None = None
+        self.release = asyncio.Event()
+        self.sent = False
         self.hold: asyncio.Task | None = None  # decides when to release
-        self.paused = False  # user spoke again before release: maybe a continuation
+        self.paused = False  # user spoke again before it was shown: maybe a continuation
 
     @property
     def shown(self) -> bool:
-        return self.release.is_set()
+        return self.sent
 
     def pause(self) -> None:
         self.paused = True
+        self.release.clear()  # released but nothing sent yet: close the gate again
         if self.hold is not None:
             self.hold.cancel()
 
@@ -142,7 +145,7 @@ class _Reply:
     def cancel(self) -> None:
         if self.hold is not None:
             self.hold.cancel()
-        if not self.task.done():
+        if self.task is not None and not self.task.done():
             self.task.cancel()
 
 
@@ -219,10 +222,9 @@ async def talk(
     def start_reply(text: str, later_pending: bool = False) -> None:
         nonlocal reply
         cancel_reply()
-        release = asyncio.Event()
-        task = asyncio.create_task(_reply(ws, agent, text, thread_id, release))
-        task.add_done_callback(remember_reply)
-        reply = _Reply(text, task, release)
+        reply = _Reply(text)
+        reply.task = asyncio.create_task(_reply(ws, agent, text, thread_id, reply))
+        reply.task.add_done_callback(remember_reply)
         if session is not None or later_pending:
             # The user already spoke again (still speaking, or that part is still being
             # transcribed): maybe a continuation, so keep this reply unseen for now.
@@ -230,7 +232,7 @@ async def talk(
         elif detector is not None and hold_s > 0:
             reply.hold = asyncio.create_task(hold_if_incomplete(reply))
         else:
-            release.set()
+            reply.release.set()
 
     async def finish_turn(text: str, later_pending: bool = False) -> None:
         """Final transcript -> client, then start the reply. `later_pending`: a later utterance

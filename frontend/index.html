@@ -188,13 +188,21 @@
     // Safety net: if something keeps the utterance open, force an end after this.
     const MAX_UTTERANCE_MS = 10000;
     let maxUtteranceTimer = null;
-    // Timing logs (all relative to speech end) to see whether VAD, STT or LLM is slow.
+    // Timing logs per turn (relative to that turn's speech end), to see whether VAD, STT or LLM
+    // is slow. Turns can overlap (next sentence before the reply), so each keeps its own clock.
     let tSpeechStart = null;
-    let sttPending = false;    // waiting for the final transcript
-    let replyPending = false;  // waiting for the first reply text
+    let turnCount = 0;
+    const sttQueue = [];      // ended turns waiting for their final transcript, oldest first
+    let replyTurn = null;     // latest transcribed turn: the next reply answers it
 
-    function sinceSpeechEnd() {
-        return Math.round(performance.now() - tSpeechEnd);
+    function newTurn(tEnd) {
+        const turn = {n: ++turnCount, tEnd, corrected: false, replied: false};
+        sttQueue.push(turn);
+        return turn;
+    }
+
+    function since(turn) {
+        return Math.round(performance.now() - turn.tEnd);
     }
 
     /*
@@ -325,9 +333,9 @@
         clearTimeout(maxUtteranceTimer);
         maxUtteranceTimer = null;
         tSpeechEnd = performance.now();
-        sttPending = replyPending = true;
+        const turn = newTurn(tSpeechEnd);
         const ms = Math.round(tSpeechEnd - tSpeechStart);
-        log(`VAD: speech ${ms} ms${forced ? " (forced: max length reached, background noise?)" : ""}`);
+        log(`VAD: speech ${ms} ms (turn ${turn.n})${forced ? " (forced: max length reached, background noise?)" : ""}`);
         setStatus("Processing...");
         // Tell backend: utterance is done, finalize transcription
         if (ws && ws.readyState === WebSocket.OPEN) {
@@ -342,14 +350,15 @@
             isSpeaking = false;
             clearTimeout(maxUtteranceTimer);
             maxUtteranceTimer = null;
-            log(`TURN: detected after ${Math.round(now - tSpeechStart)} ms of speech (before VAD end)`);
+            const turn = newTurn(now);
+            log(`TURN: detected after ${Math.round(now - tSpeechStart)} ms of speech, before VAD end (turn ${turn.n})`);
             setStatus("Processing...");
-        } else if (tSpeechEnd !== null) {
+            tSpeechEnd = now;
+        } else if (sttQueue.length) {
             // VAD ended first and its speech_end is already on the way; the server ignores it.
-            log(`TURN: detected ${Math.round(now - tSpeechEnd)} ms after VAD end`);
+            const turn = sttQueue[sttQueue.length - 1];
+            log(`TURN: detected ${since(turn)} ms after VAD end (turn ${turn.n})`);
         }
-        tSpeechEnd = now;
-        sttPending = replyPending = true;
     }
 
     // ── Partial transcript state
@@ -519,9 +528,10 @@
                 switch (msg.type) {
                     case "transcript":
                         if (msg.final) {
-                            if (sttPending) {
-                                log(`STT: final transcript ${sinceSpeechEnd()} ms after speech end`);
-                                sttPending = false;
+                            const turn = sttQueue.shift();
+                            if (turn) {
+                                log(`STT: final transcript ${since(turn)} ms after speech end (turn ${turn.n})`);
+                                replyTurn = turn;
                             }
                             commitFinal(msg.text);
                         } else {
@@ -537,9 +547,9 @@
                             }
                             if (msg.text) log(`Bot: ${msg.text}`, "msg-bot");
                         } else {
-                            if (replyPending) {
-                                log(`LLM: first reply text ${sinceSpeechEnd()} ms after speech end`);
-                                replyPending = false;
+                            if (replyTurn && !replyTurn.replied) {
+                                log(`LLM: first reply text ${since(replyTurn)} ms after speech end (turn ${replyTurn.n})`);
+                                replyTurn.replied = true;
                             }
                             // Streaming chunk: append to live line
                             if (!replyLine) {
@@ -553,8 +563,9 @@
                         }
                         break;
                     case "transcript_corrected":
-                        if (replyPending) {
-                            log(`LLM: corrected transcript ${sinceSpeechEnd()} ms after speech end`);
+                        if (replyTurn && !replyTurn.corrected) {
+                            log(`LLM: corrected transcript ${since(replyTurn)} ms after speech end (turn ${replyTurn.n})`);
+                            replyTurn.corrected = true;
                         }
                         applyCorrection(msg.text);
                         break;

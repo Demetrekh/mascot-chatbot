@@ -13,6 +13,7 @@ import logging
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from app.config import STT_SAMPLE_RATE
@@ -59,6 +60,10 @@ class BatchSTT(STT):
     while the user speaks; at most one partial run per utterance is in flight.
     """
 
+    # Local models: one decode at a time (they share the CPU). Hosted APIs set False, so users
+    # don't wait for each other.
+    serialize = True
+
     def __init__(self, partials: PartialConfig | None = None) -> None:
         self.partials = partials
         # One decode at a time: parallel decodes on the same CPU slow each other down, so the
@@ -84,7 +89,7 @@ class BatchSTT(STT):
         `wanted` is checked once the lock is acquired: background jobs that became stale while
         waiting (utterance already ended) return None instead of delaying the final transcript.
         """
-        with self._lock:
+        with self._lock if self.serialize else nullcontext():
             if wanted is not None and not wanted():
                 return None
             return self.transcribe(pcm, fast=fast, prompt=prompt)

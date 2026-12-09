@@ -25,6 +25,7 @@ dependencies = [
     "faster-whisper>=1.1",           # utterance-based
     "vosk>=0.3.45",                  # streaming
     "onnx-asr[cpu,hub]>=0.12",       # NVIDIA Parakeet (ONNX, CPU)
+    "httpx>=0.27",                   # hosted STT (OpenRouter)
 
     # Streaming API
     "fastapi>=0.115",

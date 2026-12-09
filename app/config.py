@@ -17,6 +17,7 @@ class STTProvider(StrEnum):
     # Vosk for live partials/turn checks + a batch model for the final text (STT_HYBRID_FINAL)
     HYBRID = "hybrid"
     PARAKEET = "parakeet"  # batch: NVIDIA Parakeet TDT via onnx-asr (fast + accurate on CPU)
+    OPENROUTER = "openrouter"  # batch, hosted: STT_OPENROUTER_MODEL; uses OPENROUTER_API_KEY
 
 
 class STTSettings(BaseModel):
@@ -43,9 +44,14 @@ class STTSettings(BaseModel):
 
     vosk_model_path: str = "models/vosk-model-small-en-us-0.15"
 
-    hybrid_final: str = (
-        "whisper"  # STT_HYBRID_FINAL: final-text model for hybrid: whisper | parakeet
-    )
+    # STT_HYBRID_FINAL: final-text model for hybrid: whisper | parakeet | openrouter
+    hybrid_final: str = "whisper"
+
+    # Hosted STT via OpenRouter (STT_PROVIDER=openrouter or STT_HYBRID_FINAL=openrouter)
+    openrouter_model: str = "openai/whisper-large-v3-turbo"  # STT_OPENROUTER_MODEL
+    # STT_OPENROUTER_PROVIDER: e.g. groq (honours the context prompt); empty = OpenRouter's choice
+    openrouter_provider: str = ""
+    openrouter_timeout_s: float = 15.0  # STT_OPENROUTER_TIMEOUT_S
 
     parakeet_model: str = "nemo-parakeet-tdt-0.6b-v2"  # STT_PARAKEET_MODEL (v2 = English only)
     parakeet_quantization: str = "int8"  # STT_PARAKEET_QUANTIZATION: int8 (CPU) | empty = fp32

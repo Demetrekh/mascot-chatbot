@@ -25,6 +25,8 @@ def get_stt() -> STT:
             return _vosk(cfg)
         case STTProvider.PARAKEET:
             return _parakeet(cfg)
+        case STTProvider.OPENROUTER:
+            return _openrouter(cfg)
         case STTProvider.HYBRID:
             from app.services.stt.hybrid_stt import HybridSTT
 
@@ -33,10 +35,29 @@ def get_stt() -> STT:
                     final = _parakeet(cfg)
                 case "whisper":
                     final = _whisper(cfg, partials=None)
+                case "openrouter":
+                    final = _openrouter(cfg)
                 case other:
-                    raise ValueError(f"Unknown STT_HYBRID_FINAL: {other!r} (whisper | parakeet)")
+                    raise ValueError(
+                        f"Unknown STT_HYBRID_FINAL: {other!r} (whisper | parakeet | openrouter)"
+                    )
             return HybridSTT(live=_vosk(cfg), final=final)
     raise ValueError(f"Unknown STT provider: {cfg.provider}")
+
+
+def _openrouter(cfg: STTSettings) -> BatchSTT:
+    from app.services.stt.openrouter_stt import OpenRouterSTT
+
+    key = settings.openrouter.api_key
+    if key is None:
+        raise ValueError("OPENROUTER_API_KEY is not set (required for OpenRouter STT)")
+    return OpenRouterSTT(
+        api_key=key.get_secret_value(),
+        model=cfg.openrouter_model,
+        language=cfg.language,
+        provider=cfg.openrouter_provider,
+        timeout_s=cfg.openrouter_timeout_s,
+    )
 
 
 def _parakeet(cfg: STTSettings) -> BatchSTT:

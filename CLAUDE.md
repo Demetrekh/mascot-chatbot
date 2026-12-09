@@ -14,7 +14,8 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   Server drops hallucinated transcripts ("Thank you.") via `app/services/stt/filters.py`.
 - **STT**: switchable via `STT_PROVIDER` in `.env` (`app/config.py`, `app/services/stt/`): `faster_whisper`
   (default, transcribes on speech_end), `vosk` (streaming partials), `parakeet` (NVIDIA Parakeet
-  TDT via `onnx-asr`, no 30 s window) or `hybrid` (Vosk live + `STT_HYBRID_FINAL` whisper|parakeet).
+  TDT via `onnx-asr`, no 30 s window), `openrouter` (hosted whisper-large-v3-turbo, very cheap; no
+  model lock) or `hybrid` (Vosk live + `STT_HYBRID_FINAL` whisper|parakeet|openrouter).
   Compare models: `STT_SAVE_AUDIO=true` → fix `recordings/*.txt` → `scripts/bench_stt.py`. Free/local; models in `models/`. The bot's last reply is
   passed as session `context` (Whisper `initial_prompt`) to bias recognition.
   Batch providers can emit partials (`STT_PARTIALS=true`: background re-transcription, fast mode).
@@ -25,6 +26,7 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   `<emotion>X</emotion>` tag parsed from the stream (not structured output: that would block streaming).
   Before it, `<heard>…</heard>` = transcript with misheard words fixed (same call, ~no extra delay);
   sent as `transcript_corrected` after the raw final transcript, which is shown first.
+  Reply language = `STT_LANGUAGE` in the prompt (`system_prompt()`); later per connection.
   Emotion set in `emotion.py` is a placeholder until the Rive state machine is designed.
   `LLM_PROVIDER=echo`: offline stand-in (streams "You said: …", cycles emotions) for frontend testing.
 - **Turn detection** (`app/services/turn/`, `TURN_DETECTOR=true`): during speech, audio is queued in
