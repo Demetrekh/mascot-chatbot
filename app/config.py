@@ -130,11 +130,15 @@ class SpeakerSettings(BaseModel):
     # SPEAKER_ENROLL_TOTAL_MS: until this much of the user's speech is collected, every matching
     # utterance refines the voiceprint (a weak first "Hello" improves quickly).
     enroll_total_ms: int = 3000
-    # SPEAKER_MODEL_REPO / _MODEL_FILE: WeSpeaker ResNet34 (VoxCeleb, CC-BY-4.0, ONNX, ~27 MB),
-    # downloaded to SPEAKER_MODEL_DIR on first start.
-    model_repo: str = "Wespeaker/wespeaker-voxceleb-resnet34-LM"
-    model_file: str = "voxceleb_resnet34_LM.onnx"
-    model_dir: str = "models/wespeaker"
+    # SPEAKER_MODEL_URL: speaker-embedding model for sherpa-onnx (which also computes its audio
+    # features). Default: 3D-Speaker CAM++ trained on VoxCeleb (English, ~30 MB). Other models
+    # from the same sherpa-onnx release ("speaker-recongition-models") work too, e.g. WeSpeaker.
+    model_url: str = (
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
+        "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
+    )
+    model_dir: str = "models/speaker"  # SPEAKER_MODEL_DIR: downloaded here on first start
+    threads: int = 1  # SPEAKER_THREADS: one utterance takes a few ms; keep CPU for STT
 
 
 class QdrantSettings(BaseModel):

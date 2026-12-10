@@ -1,13 +1,14 @@
 """Speaker lock: remember the user's voice, ignore utterances from other people nearby.
 
-A speaker-embedding model turns an utterance into a "voiceprint" (256 numbers describing the
-voice, not the words: works for any language). The first long-enough utterance of a connection
+A speaker-embedding model (sherpa-onnx) turns an utterance into a "voiceprint" (a few hundred
+numbers describing the voice, not the words: works for any language). The first long-enough utterance of a connection
 enrolls the user; later utterances are compared with it (cosine similarity). Accepted utterances
 refine the voiceprint. Voiceprints live in memory only, per connection (biometric data: never
 saved).
 """
 
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -15,10 +16,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
+import httpx
 import numpy as np
 
 from app.config import STT_SAMPLE_RATE, SpeakerSettings, settings
-from app.services.speaker.fbank import fbank
 
 logger = logging.getLogger(__name__)
 
@@ -36,22 +37,46 @@ class Encoder(Protocol):
         ...
 
 
-class WeSpeakerEncoder:
-    """WeSpeaker ResNet34 (ONNX): fbank features [1, T, 80] -> 256-dim embedding."""
+def download_model(url: str, directory: str) -> Path:
+    """The model file in `directory`, downloaded from `url` the first time."""
+    path = Path(directory) / url.rsplit("/", 1)[-1]
+    if path.exists():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_suffix(path.suffix + ".part")  # an interrupted download isn't used
+    logger.info("downloading speaker model %s ...", path.name)
+    with httpx.stream("GET", url, follow_redirects=True, timeout=120) as response:
+        response.raise_for_status()
+        with partial.open("wb") as file:
+            for chunk in response.iter_bytes():
+                file.write(chunk)
+    partial.replace(path)
+    return path
+
+
+class SherpaEncoder:
+    """Speaker embeddings via sherpa-onnx, which also computes the model's audio features
+    (Kaldi fbank) itself: no hand-written feature code to get subtly wrong."""
 
     def __init__(self, cfg: SpeakerSettings) -> None:
-        import onnxruntime as ort
-        from huggingface_hub import hf_hub_download
+        import sherpa_onnx
 
         started = time.perf_counter()
-        path = Path(cfg.model_dir) / cfg.model_file
-        if not path.exists():
-            logger.info("downloading speaker model %s (~27 MB)...", cfg.model_repo)
-            path = Path(hf_hub_download(cfg.model_repo, cfg.model_file, local_dir=cfg.model_dir))
-        self._session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-        self._input = self._session.get_inputs()[0].name  # "feats"
+        path = download_model(cfg.model_url, cfg.model_dir)
+        config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+            model=str(path), num_threads=cfg.threads, debug=False, provider="cpu"
+        )
+        if not config.validate():
+            raise ValueError(f"invalid speaker model config: {config}")
+        self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(config)
+        self._lock = threading.Lock()  # one extraction at a time (they take a few ms)
         self.embed(bytes(STT_SAMPLE_RATE * 2))  # warm-up (1 s of silence)
-        logger.info("speaker model loaded in %.2f s", time.perf_counter() - started)
+        logger.info(
+            "speaker model %s loaded in %.2f s (dim %d)",
+            path.name,
+            time.perf_counter() - started,
+            self._extractor.dim,
+        )
 
     def speech(self, pcm: bytes) -> bytes:
         from app.services.speaker.speech import speech_only  # Silero VAD, loaded when used
@@ -60,10 +85,15 @@ class WeSpeakerEncoder:
 
     def embed(self, pcm: bytes) -> np.ndarray:
         samples = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16)
-        feats = fbank(samples)
-        feats = feats - feats.mean(axis=0)  # mean normalization (CMN), as in WeSpeaker
-        (embedding,) = self._session.run(None, {self._input: feats[None, :, :]})
-        return _normalize(embedding[0])
+        waveform = np.ascontiguousarray(samples, dtype=np.float32) / 32768.0  # -1..1
+        with self._lock:
+            stream = self._extractor.create_stream()
+            stream.accept_waveform(sample_rate=STT_SAMPLE_RATE, waveform=waveform)
+            stream.input_finished()
+            if not self._extractor.is_ready(stream):
+                raise ValueError("audio too short for a voiceprint")
+            embedding = self._extractor.compute(stream)
+        return _normalize(np.array(embedding))
 
 
 def _normalize(vector: np.ndarray) -> np.ndarray:
@@ -74,7 +104,7 @@ def _normalize(vector: np.ndarray) -> np.ndarray:
 @lru_cache
 def get_speaker_encoder() -> Encoder | None:
     """The voiceprint model, or None when SPEAKER_LOCK is off (created once)."""
-    return WeSpeakerEncoder(settings.speaker) if settings.speaker.lock else None
+    return SherpaEncoder(settings.speaker) if settings.speaker.lock else None
 
 
 class Verdict(StrEnum):

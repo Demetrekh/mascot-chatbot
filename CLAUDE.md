@@ -12,7 +12,7 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   Input audio contract: PCM16, 16 kHz, mono. Turn-taking = Silero probability **+ loudness gate**
   (adaptive noise floor + margin) in `processFrame()`, so distant voices don't trigger; needs AGC off.
   Server drops hallucinated transcripts ("Thank you.") via `app/services/stt/filters.py`.
-  `SPEAKER_LOCK` (`app/services/speaker/`): voiceprint (WeSpeaker ONNX, numpy fbank, memory only)
+  `SPEAKER_LOCK` (`app/services/speaker/`): voiceprint (sherpa-onnx + CAM++, memory only)
   from speech only (Silero cuts silence); first real utterance >= 0.7 s enrolls, provisional until 3 s;
   noise never enrolls; other voices dropped like noise; "Reset voice". Diagnose: `scripts/speaker_scores.py`.
   Checked per utterance on the server, in parallel with STT; barge-in (interrupt) is not gated yet.
