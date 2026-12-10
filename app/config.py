@@ -1,5 +1,4 @@
 import os
-from encodings import aliases
 from enum import StrEnum
 from typing import Annotated, Literal
 
@@ -152,9 +151,7 @@ class QdrantSettings(BaseModel):
 
 
 class GeminiSettings(BaseModel):
-    api_key: SecretStr | None = SecretStr(
-        Field(alias="gemini_api_key")
-    )  # GEMINI_API_KEY (embeddings for document search)
+    api_key: SecretStr | None = None  # GEMINI_API_KEY (embeddings for document search)
 
 
 class LogSettings(BaseModel):
