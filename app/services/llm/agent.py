@@ -12,6 +12,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.config import LLMProvider, LLMSettings, OpenRouterSettings, settings
 from app.services.llm.echo import EchoAgent
 from app.services.llm.emotion import Emotion
+from app.services.tools.retriever import  DataRetriever
 
 # The 14 product languages (CLAUDE.md), plus Georgian (the team can test it). The frontend chooses
 # one per connection, or "auto"; it goes into the system prompt per request (one agent for all).
@@ -141,7 +142,7 @@ def build_agent(
     llm = openrouter_llm(openrouter_cfg)
     return create_agent(
         model=llm,
-        tools=[],
+        tools=[DataRetriever],
         middleware=[_language_prompt(language)],
         context_schema=ReplyContext,
         checkpointer=InMemorySaver(),
