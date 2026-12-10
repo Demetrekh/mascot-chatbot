@@ -11,6 +11,7 @@ Protocol
                                 language for this connection: a code (en, ka, ...) or "auto"
                                 (STT detects it, the bot replies in it). Default: STT_LANGUAGE.
                                 Applies from the next utterance; the conversation memory stays.
+    {"type": "reset_speaker"}   SPEAKER_LOCK: forget the user's voice; the next speaker enrolls
   server -> client
     {"type": "transcript", "text": str, "final": bool}
         final=false: partial, 0..n per utterance (streaming STT, or STT_PARTIALS=true for batch);
@@ -28,6 +29,9 @@ Protocol
     binary                                        TTS audio chunk (planned)
     {"type": "turn_end"}                          reply finished (not sent after an interrupt)
     {"type": "error", "message": str}
+    {"type": "speaker", "event": str, "score": float | null}
+        SPEAKER_LOCK: "enrolled" (this voice is now the user), "other" (another voice: the
+        utterance is ignored, its final transcript is ""), "reset", "disabled" (lock is off).
 Final transcripts that are noise/hallucinations ("Thank you.") are sent as text="" with no reply
 (STT_DROP_HALLUCINATIONS). Audio arriving without speech_start implicitly starts an utterance
 (also audio that keeps coming after turn_detected). A new final transcript while a reply is
@@ -56,6 +60,7 @@ from app.config import STT_SAMPLE_RATE, settings
 from app.services.llm import Emotion, Heard, get_agent, split_emotion, split_heard, stream_reply
 from app.services.llm.agent import is_supported_language
 from app.services.llm.emotion import strip_stray_tags
+from app.services.speaker import Encoder, SpeakerLock, Verdict, get_speaker_encoder
 from app.services.stt import STT, BatchSTT, STTSession, get_stt
 from app.services.stt.filters import is_noise_transcript
 from app.services.stt.recordings import save_utterance
@@ -169,15 +174,19 @@ async def talk(
     stt: Annotated[STT, Depends(get_stt)],
     agent: Annotated[Any, Depends(get_agent)],
     detector: Annotated[TurnDetector | None, Depends(get_turn_detector)],
+    encoder: Annotated[Encoder | None, Depends(get_speaker_encoder)],
 ) -> None:
     await ws.accept()
+    # SPEAKER_LOCK: this connection's voice lock (voiceprint in memory only)
+    speaker = SpeakerLock(encoder, settings.speaker) if encoder is not None else None
+    keep_audio = settings.stt.save_audio or speaker is not None
     thread_id = uuid.uuid4().hex  # conversation memory is per connection
     language = settings.stt.language  # chosen by the client via set_language
     session: STTSession | None = None
     tracker: TurnTracker | None = None
     last_partial = ""
     audio_bytes = 0  # received in the current utterance
-    recorded = bytearray()  # current utterance audio, kept only with STT_SAVE_AUDIO
+    recorded = bytearray()  # current utterance audio (STT_SAVE_AUDIO or SPEAKER_LOCK only)
     reply: _Reply | None = None
     last_reply = ""  # the bot's last shown reply: STT context for the next utterance
     hold_s = settings.turn.hold_ms / 1000
@@ -269,8 +278,33 @@ async def talk(
             logger.info("continuation %r merged with %r", text, paused.text)
         start_reply(text, later_pending)
 
-    def end_utterance(get_text: Callable[[], Awaitable[str]]) -> None:
-        """Finalize an utterance in the background; results go out in utterance order."""
+    async def check_speaker(get_text: Callable[[], Awaitable[str]], audio: bytes) -> str:
+        """Transcribe; meanwhile check the voice (SPEAKER_LOCK). Another voice -> "" (dropped
+        like noise: no reply)."""
+        if speaker is None or not audio:
+            return await get_text()
+        check = asyncio.create_task(asyncio.to_thread(speaker.check, audio))
+        try:
+            text = await get_text()
+        except BaseException:
+            check.cancel()
+            raise
+        try:
+            result = await check
+        except Exception:  # broken model: don't lock the user out
+            logger.exception("speaker check failed; utterance accepted")
+            return text
+        score = "-" if result.score is None else f"{result.score:.2f}"
+        logger.info("speaker %s (score %s): %r", result.verdict, score, text)
+        if result.verdict in (Verdict.ENROLLED, Verdict.OTHER):
+            await ws.send_json(
+                {"type": "speaker", "event": result.verdict.value, "score": result.score}
+            )
+        return text if result.accepted else ""
+
+    def end_utterance(get_text: Callable[[], Awaitable[str]], audio: bytes = b"") -> None:
+        """Finalize an utterance in the background; results go out in utterance order.
+        `audio`: the utterance, for the speaker check (SPEAKER_LOCK)."""
         nonlocal last_final, ended
         ended += 1
         number = ended
@@ -282,11 +316,11 @@ async def talk(
                     # is transcribed (context), and the model decodes one at a time anyway.
                     if previous is not None:
                         await asyncio.wait([previous])
-                    text = await get_text()
+                    text = await check_speaker(get_text, audio)
                 else:
                     # Hosted: transcribe at once, in parallel with earlier utterances still in
                     # flight; otherwise slow transcriptions queue up and the delay keeps growing.
-                    text = await get_text()
+                    text = await check_speaker(get_text, audio)
                     if previous is not None:
                         await asyncio.wait([previous])  # transcripts still go out in order
                 await finish_turn(text, later_pending=number != ended)
@@ -363,7 +397,7 @@ async def talk(
             async def detected_text() -> str:
                 return text
 
-            end_utterance(detected_text)
+            end_utterance(detected_text, bytes(recorded))
 
         tracker = TurnTracker(transcribe_so_far, detector, window_bytes, on_complete)
 
@@ -383,7 +417,7 @@ async def talk(
                 if session is None:
                     start_utterance()
                 audio_bytes += len(chunk)
-                if settings.stt.save_audio:
+                if keep_audio:
                     recorded.extend(chunk)
                 if tracker is not None:
                     tracker.add(chunk)
@@ -410,11 +444,13 @@ async def talk(
                     if session is None:  # nothing heard, or the detector already ended it
                         continue
                     ending, ending_tracker, size = session, tracker, audio_bytes
-                    clip = bytes(recorded) if settings.stt.save_audio else b""
+                    audio = bytes(recorded)
+                    clip = audio if settings.stt.save_audio else b""
                     session, tracker = None, None
                     logger.info("speech_end received (%.1f s of audio)", size / 32_000)
                     end_utterance(
-                        lambda e=ending, t=ending_tracker, s=size, c=clip: final_text(e, t, s, c)
+                        lambda e=ending, t=ending_tracker, s=size, c=clip: final_text(e, t, s, c),
+                        audio,
                     )
                 case "speech_cancel":
                     close_tracker()
@@ -431,6 +467,13 @@ async def talk(
                         continue
                     language = requested
                     logger.info("language set to %s", language)
+                case "reset_speaker":
+                    if speaker is None:
+                        await ws.send_json({"type": "speaker", "event": "disabled", "score": None})
+                        continue
+                    speaker.reset()
+                    logger.info("speaker lock reset: the next speaker is enrolled")
+                    await ws.send_json({"type": "speaker", "event": "reset", "score": None})
                 case other:
                     await ws.send_json({"type": "error", "message": f"unknown type: {other!r}"})
     except WebSocketDisconnect:

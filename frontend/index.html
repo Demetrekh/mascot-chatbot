@@ -142,6 +142,10 @@
             margin-top: 0;
         }
 
+        button.secondary {
+            background: #37474f;
+        }
+
         #language-select {
             padding: 0.8rem;
             font-size: 1rem;
@@ -188,6 +192,10 @@
         <option value="hi">Hindi</option>
     </select>
     <button id="start-btn">Start</button>
+    <button id="reset-voice-btn" class="secondary"
+            title="Forget the remembered voice: the next person who speaks becomes the user">
+        Reset voice
+    </button>
 </div>
 <!-- VAD dependencies (CDN, no bundler needed) -->
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.wasm.min.js"></script>
@@ -629,6 +637,9 @@
                         log(`Error: ${msg.message}`, "msg-info");
                         console.error("Server error:", msg.message);
                         break;
+                    case "speaker":
+                        onSpeaker(msg);
+                        break;
                     case "turn_end":
                         dropAudio = false;
                         setStatus(listening ? "Listening..." : "Stopped");
@@ -708,6 +719,36 @@
         startBtn.textContent = listening ? "Stop" : "Start";
         startBtn.classList.toggle("stop", listening);
     }
+
+    // ── Voice lock (SPEAKER_LOCK on the server) ─────────────────────
+    // The server remembers the first speaker's voice and ignores other voices nearby.
+    const resetVoiceBtn = document.getElementById("reset-voice-btn");
+
+    function onSpeaker(msg) {
+        const score = msg.score == null ? "" : ` (similarity ${msg.score.toFixed(2)})`;
+        switch (msg.event) {
+            case "enrolled":
+                log("Voice remembered: other voices will be ignored", "msg-info");
+                break;
+            case "other":
+                log(`Ignored another voice${score}`, "msg-info");
+                break;
+            case "reset":
+                log("Voice forgotten: the next person who speaks becomes the user", "msg-info");
+                break;
+            case "disabled":
+                log("Voice lock is off (set SPEAKER_LOCK=true on the server)", "msg-info");
+                break;
+        }
+    }
+
+    resetVoiceBtn.addEventListener("click", () => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({type: "reset_speaker"}));
+        } else {
+            log("Not connected: click Start first", "msg-info");
+        }
+    });
 
     // ── Language ────────────────────────────────────────────────────
     // Sent per connection; the server applies it from the next utterance and keeps the chat memory.

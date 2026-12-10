@@ -112,6 +112,26 @@ class TurnSettings(BaseModel):
     trailing_hold_ms: int = 2500
 
 
+class SpeakerSettings(BaseModel):
+    # SPEAKER_LOCK: remember the voice of whoever speaks first (automatic enrollment) and ignore
+    # utterances from other voices (people talking nearby). Reset from the frontend.
+    lock: bool = False
+    # SPEAKER_THRESHOLD: voice similarity (cosine, -1..1) needed to count as the user. Each
+    # utterance logs its score: raise it if other people get through, lower it if you get
+    # ignored. Typical: same person ~0.5-0.8, different people ~0.0-0.3.
+    threshold: float = 0.4
+    # SPEAKER_MIN_AUDIO_MS: shorter utterances ("yes", "no") give unreliable voiceprints: they
+    # are always let through (and not used for enrollment).
+    min_audio_ms: int = 1000
+    # SPEAKER_ENROLL_MIN_MS: the first utterance at least this long becomes the user's voice.
+    enroll_min_ms: int = 1500
+    # SPEAKER_MODEL_REPO / _MODEL_FILE: WeSpeaker ResNet34 (VoxCeleb, CC-BY-4.0, ONNX, ~27 MB),
+    # downloaded to SPEAKER_MODEL_DIR on first start.
+    model_repo: str = "Wespeaker/wespeaker-voxceleb-resnet34-LM"
+    model_file: str = "voxceleb_resnet34_LM.onnx"
+    model_dir: str = "models/wespeaker"
+
+
 class QdrantSettings(BaseModel):
     host: str = "localhost"  # QDRANT_HOST
     api_key: SecretStr | None = None  # QDRANT_API_KEY (not needed for local Qdrant)
@@ -140,6 +160,7 @@ class Settings(BaseSettings):
     llm: LLMSettings = Field(default_factory=LLMSettings)
     openrouter: OpenRouterSettings = Field(default_factory=OpenRouterSettings)
     turn: TurnSettings = Field(default_factory=TurnSettings)
+    speaker: SpeakerSettings = Field(default_factory=SpeakerSettings)
     qdrant: QdrantSettings = Field(default_factory=QdrantSettings)
 
 

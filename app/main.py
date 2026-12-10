@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.routers import talk
 from app.services.llm import get_agent, stream_reply
+from app.services.speaker import get_speaker_encoder
 from app.services.stt import get_stt
 from app.services.turn import get_turn_detector
 
@@ -51,6 +52,7 @@ async def lifespan(_: FastAPI):
     stt = await asyncio.to_thread(get_stt)
     agent = get_agent()
     detector = get_turn_detector()
+    await asyncio.to_thread(get_speaker_encoder)  # SPEAKER_LOCK: download/load the voice model
     await warm_up(stt, agent, detector)
     yield
 
