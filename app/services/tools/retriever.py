@@ -2,11 +2,13 @@ import asyncio
 import logging
 import time
 from functools import lru_cache
+from typing import Any
 
 from google import genai
 from google.genai import types
 from langchain_core.tools import ArgsSchema, BaseTool
 from pydantic import BaseModel, Field
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from app.config import settings
 from app.dependencies import qdrant_client
@@ -64,6 +66,7 @@ class DataRetriever(BaseTool):
         search_result = await qdrant_client.query_points(
             collection_name=settings.qdrant.collection,
             query=gemini_res.embeddings[0].values,
+            using=settings.qdrant.vector_name or None,
             limit=self.top_k,
             with_payload=True,
         )
@@ -76,6 +79,36 @@ class DataRetriever(BaseTool):
 STARTUP_CHECK_TIMEOUT_S = 5.0
 
 
+def _open_error(exc: Exception, name: str) -> str:
+    """Why the collection can't be opened, in words."""
+    status = exc.status_code if isinstance(exc, UnexpectedResponse) else None
+    if status in (401, 403):
+        return f"the Qdrant key has no access to collection {name} ({status})"
+    if status == 404:
+        return f"collection {name} doesn't exist (404)"
+    return f"can't open collection {name} ({status or type(exc).__name__})"
+
+
+def _vector_problem(vectors: Any, wanted: str, dimensions: int) -> str | None:
+    """What's wrong with the collection's vectors for our search, or None. `vectors`: one unnamed
+    vector's settings, or a dict of them by name. `wanted`: QDRANT_VECTOR_NAME."""
+    if not isinstance(vectors, dict):
+        if vectors is None:
+            return "the collection has no dense vectors"
+        if wanted:
+            return "set QDRANT_VECTOR_NAME to empty: the collection's vector has no name"
+        vectors = {"": vectors}
+    if not vectors:
+        return "the collection has no dense vectors"
+    if wanted not in vectors:
+        choices = ", ".join(f"{name} ({v.size})" for name, v in vectors.items())
+        return f"set QDRANT_VECTOR_NAME to one of: {choices}"
+    size = vectors[wanted].size
+    if size != dimensions:
+        return f"the collection has vector size {size}, we search with {dimensions}"
+    return None
+
+
 async def check_rag() -> None:
     """Log at startup whether document search can work. Never fails: the app runs without it."""
     if settings.gemini.api_key is None:
@@ -86,18 +119,14 @@ async def check_rag() -> None:
     try:
         info = await asyncio.wait_for(qdrant_client.get_collection(name), STARTUP_CHECK_TIMEOUT_S)
     except Exception as exc:
-        reason = type(exc).__name__
-        logger.warning("document search won't work: can't open collection %s (%s)", name, reason)
+        logger.warning("document search won't work: %s", _open_error(exc, name))
         logger.debug("collection check failed", exc_info=True)
         return
-    size = getattr(info.config.params.vectors, "size", None)  # None: named vectors
-    if size != tool.dimensions:
-        logger.warning(
-            "document search won't work: collection %s has vector size %s, we search with %d",
-            name,
-            size or "unknown (named vectors)",
-            tool.dimensions,
-        )
+    problem = _vector_problem(
+        info.config.params.vectors, settings.qdrant.vector_name, tool.dimensions
+    )
+    if problem:
+        logger.warning("document search won't work: %s", problem)
         return
     message = f"ready · {name} · {info.points_count} chunks · top {tool.top_k}"
     note = f"{tool.embeddings_model} · {time.perf_counter() - started:.2f} s"

@@ -49,8 +49,8 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   transcribed with part 1 as STT context. LLM latency: `OPENROUTER_REASONING_EFFORT` (default none), `OPENROUTER_PROVIDER_SORT`.
 - **TTS**: Kokoro (cheap, local). Needs `espeak-ng` installed on the system.
 - **RAG**: agent tool `search_documents` (`app/services/tools/retriever.py`): Gemini embedding (768 dims) →
-  Qdrant (`QDRANT_HOST` = full URL, `QDRANT_COLLECTION`). Cancelled searches leave unanswered tool calls in
-  memory; `drop_unanswered_tool_calls` middleware hides them from the LLM.
+  Qdrant (`QDRANT_HOST` = full URL, `QDRANT_COLLECTION`, named vector `QDRANT_VECTOR_NAME`). Cancelled
+  searches leave unanswered tool calls in memory; `drop_unanswered_tool_calls` middleware hides them from the LLM.
 - **Frontend (`frontend/`, planned)**: Rive `.riv` avatar (`@rive-app/canvas`) + `wawa-lipsync` (npm).
   Lip sync runs in the browser on the audio actually being played → visemes drive Rive state machine inputs;
   emotion tag drives an emotion input. JS deps go in `frontend/package.json`, never `pyproject.toml`.
