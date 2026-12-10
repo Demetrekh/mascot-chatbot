@@ -45,6 +45,21 @@ async def warm_up(stt, agent, detector) -> None:
             logger.exception("%s warm-up failed; the first request may be slow", name)
 
 
+LOOP_LAG_WARN_MS = 250
+
+
+async def watch_event_loop(interval_s: float = 0.1) -> None:
+    """Warn when the event loop was blocked: meanwhile no audio is read from the browser, so
+    speech_end arrives late and every delay after it grows. Something running in the loop
+    itself, or a worker thread holding Python's GIL, shows up here."""
+    while True:
+        started = time.perf_counter()
+        await asyncio.sleep(interval_s)
+        lag_ms = (time.perf_counter() - started - interval_s) * 1000
+        if lag_ms > LOOP_LAG_WARN_MS:
+            logger.warning("event loop blocked for %.0f ms (incoming audio waits)", lag_ms)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # Build models at startup instead of on the first /talk connection, so config errors
@@ -54,7 +69,9 @@ async def lifespan(_: FastAPI):
     detector = get_turn_detector()
     await asyncio.to_thread(get_speaker_encoder)  # SPEAKER_LOCK: download/load the voice model
     await warm_up(stt, agent, detector)
+    watchdog = asyncio.create_task(watch_event_loop())
     yield
+    watchdog.cancel()
 
 
 app = FastAPI(lifespan=lifespan)

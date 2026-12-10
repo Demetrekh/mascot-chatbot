@@ -61,7 +61,7 @@ from app.config import STT_SAMPLE_RATE, settings
 from app.services.llm import Emotion, Heard, get_agent, split_emotion, split_heard, stream_reply
 from app.services.llm.agent import is_supported_language
 from app.services.llm.emotion import strip_stray_tags
-from app.services.speaker import Encoder, SpeakerLock, get_speaker_encoder
+from app.services.speaker import Check, Encoder, SpeakerLock, Verdict, get_speaker_encoder
 from app.services.stt import STT, BatchSTT, STTSession, get_stt
 from app.services.stt.filters import is_noise_transcript
 from app.services.stt.recordings import save_utterance
@@ -127,6 +127,9 @@ async def _reply(
 REUSE_MAX_MISSING_MS = 400
 # Max wait for the "is the sentence complete?" answer after speech_end; slower = treat as complete.
 HOLD_DETECTOR_TIMEOUT_S = 1.0
+# SPEAKER_LOCK: check the voice this far into an utterance, while it is still being spoken: if
+# it is someone else, the turn detector stops transcribing it.
+EARLY_SPEAKER_CHECK_MS = 1500
 
 
 def hold_seconds(text: str, hold_s: float, trailing_s: float) -> float:
@@ -279,27 +282,60 @@ async def talk(
             logger.info("continuation %r merged with %r", text, paused.text)
         start_reply(text, later_pending)
 
-    async def check_speaker(get_text: Callable[[], Awaitable[str]], audio: bytes) -> str:
-        """Transcribe; meanwhile check the voice (SPEAKER_LOCK). Another voice -> "" (dropped
-        like noise: no reply)."""
-        if speaker is None or not audio:
-            return await get_text()
-        check = asyncio.create_task(asyncio.to_thread(speaker.check, audio))
+    async def voice_check(audio: bytes) -> Check | None:
+        """SPEAKER_LOCK check in a worker thread; None if the model fails (then accept)."""
         try:
-            text = await get_text()
-        except BaseException:
-            check.cancel()
-            raise
-        try:
-            result = await check
+            return await asyncio.to_thread(speaker.check, audio)
         except Exception:  # broken model: don't lock the user out
             logger.exception("speaker check failed; utterance accepted")
+            return None
+
+    async def check_speaker(
+        get_text: Callable[[], Awaitable[str]],
+        audio: bytes,
+        drop: Callable[[], None] | None = None,
+    ) -> str:
+        """Transcribe the utterance unless it's another voice (SPEAKER_LOCK) -> "" (dropped like
+        noise: no reply). Other people's speech must not keep STT busy:
+        - local STT (one decode at a time): check first (~0.1 s), transcribe only the user;
+        - hosted STT (parallel): both at once; if the check says "other" first, don't wait.
+        `drop`: cleanup when the utterance is dropped without transcribing (its turn tracker)."""
+        if speaker is None or not audio:
+            return await get_text()
+        check = asyncio.create_task(voice_check(audio))
+        transcribe: asyncio.Task[str] | None = None
+        try:
+            if not stt.serialize:
+                transcribe = asyncio.create_task(get_text())
+                await asyncio.wait({check, transcribe}, return_when=asyncio.FIRST_COMPLETED)
+            result = await check
+            accepted = result is None or result.accepted
+            if not accepted and transcribe is not None and not transcribe.done():
+                transcribe.cancel()  # someone else: the transcript isn't needed
+            text = ""
+            if transcribe is not None and not transcribe.cancelled():
+                text = await transcribe if accepted or transcribe.done() else ""
+            elif accepted:
+                text = await get_text()
+        except BaseException:
+            for task in (check, transcribe):
+                if task is not None:
+                    task.cancel()
+            raise
+        if result is None:
             return text
         score = "-" if result.score is None else f"{result.score:.2f}"
         logger.info(
-            "speaker %s (score %s, %d ms speech): %r", result.verdict, score, result.speech_ms, text
+            "speaker %s (score %s, %d ms speech, check %d ms): %r",
+            result.verdict,
+            score,
+            result.speech_ms,
+            result.took_ms,
+            text,
         )
         if not result.accepted:
+            if drop is not None:
+                drop()
             # The text is sent along so you can see whether it was you (threshold too strict).
             event = {"type": "speaker", "event": "other", "score": result.score, "text": text}
             await ws.send_json(event)
@@ -311,9 +347,13 @@ async def talk(
             await ws.send_json({"type": "speaker", "event": "enrolled", "score": None})
         return text
 
-    def end_utterance(get_text: Callable[[], Awaitable[str]], audio: bytes = b"") -> None:
+    def end_utterance(
+        get_text: Callable[[], Awaitable[str]],
+        audio: bytes = b"",
+        drop: Callable[[], None] | None = None,
+    ) -> None:
         """Finalize an utterance in the background; results go out in utterance order.
-        `audio`: the utterance, for the speaker check (SPEAKER_LOCK)."""
+        `audio`, `drop`: for the speaker check (SPEAKER_LOCK, see check_speaker)."""
         nonlocal last_final, ended
         ended += 1
         number = ended
@@ -325,11 +365,11 @@ async def talk(
                     # is transcribed (context), and the model decodes one at a time anyway.
                     if previous is not None:
                         await asyncio.wait([previous])
-                    text = await check_speaker(get_text, audio)
+                    text = await check_speaker(get_text, audio, drop)
                 else:
                     # Hosted: transcribe at once, in parallel with earlier utterances still in
                     # flight; otherwise slow transcriptions queue up and the delay keeps growing.
-                    text = await check_speaker(get_text, audio)
+                    text = await check_speaker(get_text, audio, drop)
                     if previous is not None:
                         await asyncio.wait([previous])  # transcripts still go out in order
                 await finish_turn(text, later_pending=number != ended)
@@ -379,6 +419,19 @@ async def talk(
                 stt.run, pcm, fast=True, wanted=wanted, language=language
             )
         return last_partial  # streaming STT already keeps a running partial
+
+    def early_speaker_check(checked: STTSession, audio: bytes) -> None:
+        """Another voice still talking: stop its turn checks (each one is a transcription)."""
+
+        async def run() -> None:
+            result = await voice_check(audio)
+            if result is not None and result.verdict == Verdict.OTHER and session is checked:
+                logger.info("other voice (score %.2f): turn checks stopped", result.score)
+                close_tracker()
+
+        task = asyncio.create_task(run())
+        final_tasks.add(task)  # cancelled on disconnect
+        task.add_done_callback(final_tasks.discard)
 
     def start_utterance() -> None:
         nonlocal session, tracker, last_partial, audio_bytes
@@ -430,6 +483,14 @@ async def talk(
                     recorded.extend(chunk)
                 if tracker is not None:
                     tracker.add(chunk)
+                early = EARLY_SPEAKER_CHECK_MS * STT_SAMPLE_RATE * 2 // 1000
+                if (
+                    tracker is not None
+                    and speaker is not None
+                    and speaker.enrolled
+                    and audio_bytes - len(chunk) < early <= audio_bytes
+                ):
+                    early_speaker_check(session, bytes(recorded))
                 partial = await session.feed(chunk)
                 if partial and partial != last_partial:
                     last_partial = partial
@@ -460,6 +521,7 @@ async def talk(
                     end_utterance(
                         lambda e=ending, t=ending_tracker, s=size, c=clip: final_text(e, t, s, c),
                         audio,
+                        ending_tracker.close if ending_tracker is not None else None,
                     )
                 case "speech_cancel":
                     close_tracker()

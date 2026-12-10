@@ -10,7 +10,7 @@ saved).
 import logging
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field, replace
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
@@ -118,8 +118,10 @@ class Verdict(StrEnum):
 @dataclass(frozen=True)
 class Check:
     verdict: Verdict
+    _: KW_ONLY  # the rest by name only (adding a field must not shift positional ones)
     score: float | None = None  # similarity to the user's voice (MATCH / OTHER)
     speech_ms: int = 0  # speech in the utterance (silence and noise cut away)
+    took_ms: int = 0  # how long the check took (speech detection + voiceprint)
     embedding: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -154,6 +156,11 @@ class SpeakerLock:
         self._voice, self._voice_ms = None, 0
 
     def check(self, pcm: bytes) -> Check:
+        started = time.perf_counter()
+        result = self._check(pcm)
+        return replace(result, took_ms=round((time.perf_counter() - started) * 1000))
+
+    def _check(self, pcm: bytes) -> Check:
         speech = self._encoder.speech(pcm)
         ms = len(speech) // BYTES_PER_MS
         if ms < self._cfg.min_audio_ms:
@@ -165,7 +172,7 @@ class SpeakerLock:
             return Check(Verdict.ENROLLED, speech_ms=ms, embedding=embedding)
         score = self._score(embedding)
         verdict = Verdict.MATCH if score >= self._cfg.threshold else Verdict.OTHER
-        return Check(verdict, score, ms, embedding)
+        return Check(verdict, score=score, speech_ms=ms, embedding=embedding)
 
     def learn(self, check: Check) -> bool:
         """Use an accepted, real (non-noise) utterance for the voiceprint. True if this

@@ -15,7 +15,8 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   `SPEAKER_LOCK` (`app/services/speaker/`): voiceprint (sherpa-onnx + CAM++, memory only)
   from speech only (Silero cuts silence); first real utterance >= 0.7 s enrolls, provisional until 3 s;
   noise never enrolls; other voices dropped like noise; "Reset voice". Diagnose: `scripts/speaker_scores.py`.
-  Checked per utterance on the server, in parallel with STT; barge-in (interrupt) is not gated yet.
+  Local STT: voice checked before transcribing; hosted: in parallel, other voices not awaited; early
+  check at 1.5 s stops turn checks. Barge-in (interrupt) not gated yet. `app.main` logs event-loop lag.
 - **STT**: switchable via `STT_PROVIDER` in `.env` (`app/config.py`, `app/services/stt/`): `faster_whisper`
   (default, transcribes on speech_end), `vosk` (streaming partials), `parakeet` (NVIDIA Parakeet
   TDT via `onnx-asr`, no 30 s window), `openrouter` (hosted whisper-large-v3-turbo, very cheap; no
