@@ -6,6 +6,7 @@ import numpy as np
 import onnx_asr
 import onnxruntime as ort
 
+from app.logs import quote
 from app.services.stt.base import BatchSTT
 from app.services.stt.whisper_stt import pcm16_to_float32
 
@@ -40,7 +41,7 @@ class ParakeetSTT(BatchSTT):
             sess_options=options,
             providers=["CPUExecutionProvider"],
         )
-        logger.info(
+        logger.debug(
             "parakeet loaded: model=%s quantization=%s cpu_threads=%s in %.1f s",
             model,
             quantization or "fp32",
@@ -52,7 +53,7 @@ class ParakeetSTT(BatchSTT):
     def _warm_up(self) -> None:
         started = time.perf_counter()
         self._model.recognize(np.zeros(16_000, dtype=np.float32), sample_rate=16_000)
-        logger.info("parakeet warmed up in %.2f s", time.perf_counter() - started)
+        logger.debug("parakeet warmed up in %.2f s", time.perf_counter() - started)
 
     def transcribe(
         self, pcm: bytes, *, fast: bool = False, prompt: str = "", language: str = ""
@@ -62,11 +63,11 @@ class ParakeetSTT(BatchSTT):
             return ""
         started = time.perf_counter()
         text = str(self._model.recognize(audio, sample_rate=16_000)).strip()
-        logger.info(
-            "parakeet %s: %.2f s for %.1f s of audio -> %r",
+        logger.debug(
+            "parakeet %s: %.2f s for %.1f s of audio -> %s",
             "fast " if fast else "final",
             time.perf_counter() - started,
             audio.size / 16_000,
-            text[:60],
+            quote(text, 60),
         )
         return text

@@ -3,6 +3,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 
+from app.logs import quote
 from app.services.turn.detector import TurnDetector
 
 logger = logging.getLogger(__name__)
@@ -97,12 +98,12 @@ class TurnTracker:
                     continue
                 last_text = text
                 complete = await self._detector.is_complete(text)
-                logger.info(
-                    "turn check: transcribe %.2f s, detector %.2f s -> %s (%r)",
+                logger.debug(
+                    "turn check: transcribe %.2f s, detector %.2f s -> %s: %s",
                     t1 - t0,
                     time.perf_counter() - t1,
                     "COMPLETE" if complete else "incomplete",
-                    text[:60],
+                    quote(text, 60),
                 )
                 if complete:
                     self._done = True

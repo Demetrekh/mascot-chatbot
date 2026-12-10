@@ -4,15 +4,15 @@ from functools import lru_cache
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import ModelRequest, dynamic_prompt
-from langchain_core.messages import AIMessageChunk
+from langchain.agents.middleware import ModelRequest, dynamic_prompt, wrap_model_call
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langchain_openrouter import ChatOpenRouter
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.config import LLMProvider, LLMSettings, OpenRouterSettings, settings
 from app.services.llm.echo import EchoAgent
 from app.services.llm.emotion import Emotion
-from app.services.tools.retriever import  DataRetriever
+from app.services.tools.retriever import DataRetriever
 
 # The 14 product languages (CLAUDE.md), plus Georgian (the team can test it). The frontend chooses
 # one per connection, or "auto"; it goes into the system prompt per request (one agent for all).
@@ -65,6 +65,8 @@ Rules:
 - Fragments: a very short message ("Nardo.", "the capital of") is often the rest of the user's
   previous message. Read it together with what they said just before and answer the whole
   thing.
+- If you need facts from the knowledge base, call search_documents first, without writing any
+  text or tags before the call. Write the tags and the reply only after you get the results.
 - Your reply is spoken aloud. Keep it short (1-3 sentences) and conversational.
 - Never write your reasoning or notes: output only the two tags and the reply. If the message
   is unclear or garbled, just ask the user to repeat it.
@@ -113,6 +115,19 @@ def _language_prompt(default_language: str) -> Any:
     return reply_prompt
 
 
+@wrap_model_call
+async def drop_unanswered_tool_calls(request: ModelRequest, handler: Any) -> Any:
+    """Middleware: a reply cancelled during a search (interrupt, hold + merge) leaves a tool call
+    without a result in the memory. Providers reject such a history, so don't send it."""
+    answered = {m.tool_call_id for m in request.messages if isinstance(m, ToolMessage)}
+    messages = [
+        m
+        for m in request.messages
+        if not (isinstance(m, AIMessage) and any(c["id"] not in answered for c in m.tool_calls))
+    ]
+    return await handler(request.override(messages=messages))
+
+
 @lru_cache
 def get_agent() -> Any:
     """The configured agent (created once)."""
@@ -142,8 +157,8 @@ def build_agent(
     llm = openrouter_llm(openrouter_cfg)
     return create_agent(
         model=llm,
-        tools=[DataRetriever],
-        middleware=[_language_prompt(language)],
+        tools=[DataRetriever()],
+        middleware=[_language_prompt(language), drop_unanswered_tool_calls],
         context_schema=ReplyContext,
         checkpointer=InMemorySaver(),
     )

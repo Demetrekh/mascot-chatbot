@@ -2,6 +2,7 @@ import asyncio
 import logging
 import time
 
+from app.logs import quote
 from app.services.stt.base import STT, BatchSTT, STTSession
 
 logger = logging.getLogger(__name__)
@@ -46,10 +47,10 @@ class _HybridSession(STTSession):
         text = await asyncio.to_thread(
             self._final.run, bytes(self._buffer), prompt=self.context, language=self.language
         )
-        logger.info(
-            "hybrid STT: final %.2f s | live heard %r | final heard %r",
+        logger.debug(
+            "hybrid STT: final %.2f s | live heard %s | final heard %s",
             time.perf_counter() - started,
-            live_text,
-            text,
+            quote(live_text, 60),
+            quote(text, 60),
         )
         return text or ""

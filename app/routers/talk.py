@@ -53,11 +53,13 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, suppress
+from dataclasses import dataclass, field
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from app.config import STT_SAMPLE_RATE, settings
+from app.logs import connection, log_event, quote
 from app.services.llm import Emotion, Heard, get_agent, split_emotion, split_heard, stream_reply
 from app.services.llm.agent import is_supported_language
 from app.services.llm.emotion import strip_stray_tags
@@ -97,20 +99,28 @@ async def _reply(
                 yield item
             elif item and item != text.strip():
                 await send({"type": "transcript_corrected", "text": str(item)})
+                log_event(logger, "HEARD", quote(item), "corrected by the LLM")
 
+    timing = state.timing
+    emotion = ""
     try:
         parts: list[str] = []
         async with aclosing(stream_reply(agent, text, thread_id, language)) as raw:
             async for item in strip_stray_tags(split_emotion(without_heard(raw))):
                 if isinstance(item, Emotion):
+                    emotion = item.value
                     await send({"type": "emotion", "value": item.value})
                 else:
                     parts.append(item)
                     await send({"type": "reply", "text": item, "final": False})
+                    if timing.first_word_s is None:
+                        timing.first_word_s = timing.since_speech()
                     # TODO: sentence splitter -> TTS -> binary audio
         full = "".join(parts)
         await send({"type": "reply", "text": full, "final": True})
         await ws.send_json({"type": "turn_end"})
+        log_event(logger, "REPLY", quote(full), emotion)
+        log_event(logger, "TURN", timing.summary(), "counted from the end of speech")
         return full
     except asyncio.CancelledError:
         raise
@@ -122,6 +132,7 @@ async def _reply(
         return ""
 
 
+BYTES_PER_S = STT_SAMPLE_RATE * 2  # PCM16 mono
 # On speech_end, a turn-check transcription missing at most this much audio at the end is reused
 # instead of decoding again. ~ the VAD's trailing silence (REDEMPTION_MS 300) plus margin.
 REUSE_MAX_MISSING_MS = 400
@@ -130,6 +141,13 @@ HOLD_DETECTOR_TIMEOUT_S = 1.0
 # SPEAKER_LOCK: check the voice this far into an utterance, while it is still being spoken: if
 # it is someone else, the turn detector stops transcribing it.
 EARLY_SPEAKER_CHECK_MS = 1500
+VOICE_LABELS = {  # for the logs
+    Verdict.SHORT: "too short to judge, accepted",
+    Verdict.WAITING: "too short to save the voice, accepted",
+    Verdict.ENROLLED: "new voice",
+    Verdict.MATCH: "user",
+    Verdict.OTHER: "another voice, ignored",
+}
 
 
 def hold_seconds(text: str, hold_s: float, trailing_s: float) -> float:
@@ -138,13 +156,37 @@ def hold_seconds(text: str, hold_s: float, trailing_s: float) -> float:
     return max(hold_s, trailing_s) if text.rstrip().endswith(("...", "…")) else hold_s
 
 
+@dataclass
+class _Timing:
+    """Where the time of one turn goes (logs only). Create it when the speech ends."""
+
+    audio_s: float  # length of the utterance
+    stt_s: float | None = None  # transcription alone; None: the text of a turn check was reused
+    ended: float = field(default_factory=time.perf_counter)
+    # Seconds since the speech ended:
+    heard_s: float = 0.0  # final transcript ready
+    first_word_s: float | None = None  # first piece of the reply sent
+
+    def since_speech(self) -> float:
+        return time.perf_counter() - self.ended
+
+    def stt_note(self) -> str:
+        stt = "from a turn check" if self.stt_s is None else f"STT {self.stt_s:.2f} s"
+        return f"{self.audio_s:.1f} s audio · {stt}"
+
+    def summary(self) -> str:
+        first = "-" if self.first_word_s is None else f"{self.first_word_s:.2f}"
+        return f"heard {self.heard_s:.2f} → first word {first} → done {self.since_speech():.2f} s"
+
+
 class _Reply:
     """A running reply; its output is sent while `release` is set (at once, or after a hold).
     It counts as shown only once its first piece was actually sent (`sent`): the LLM may still
     be thinking when the user starts the next sentence."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, timing: _Timing) -> None:
         self.text = text
+        self.timing = timing
         self.task: asyncio.Task | None = None
         self.release = asyncio.Event()
         self.sent = False
@@ -186,6 +228,9 @@ async def talk(
     keep_audio = settings.stt.save_audio or speaker is not None
     thread_id = uuid.uuid4().hex  # conversation memory is per connection
     language = settings.stt.language  # chosen by the client via set_language
+    connection.set(thread_id[:4])  # shown on every log line of this connection
+    connected_at = time.perf_counter()
+    log_event(logger, "CONNECT", f"connected · language {language}")
     session: STTSession | None = None
     tracker: TurnTracker | None = None
     last_partial = ""
@@ -231,7 +276,11 @@ async def talk(
             complete = True
         if not complete:
             wait = hold_seconds(held.text, hold_s, settings.turn.trailing_hold_ms / 1000)
-            logger.info("holding reply up to %.1f s: %r looks incomplete", wait, held.text)
+            log_event(
+                logger,
+                "PAUSE",
+                f"sentence looks incomplete: waiting up to {wait:.1f} s for more",
+            )
             await asyncio.sleep(wait)
         held.release.set()
 
@@ -248,10 +297,10 @@ async def talk(
         if not task.cancelled() and task.exception() is None and task.result():
             last_reply = task.result()
 
-    def start_reply(text: str, later_pending: bool = False) -> None:
+    def start_reply(text: str, timing: _Timing, later_pending: bool = False) -> None:
         nonlocal reply
         cancel_reply()
-        reply = _Reply(text)
+        reply = _Reply(text, timing)
         reply.task = asyncio.create_task(_reply(ws, agent, text, thread_id, reply, language))
         reply.task.add_done_callback(remember_reply)
         if session is not None or later_pending:
@@ -263,12 +312,17 @@ async def talk(
         else:
             reply.release.set()
 
-    async def finish_turn(text: str, later_pending: bool = False) -> None:
+    async def finish_turn(text: str, timing: _Timing, later_pending: bool = False) -> None:
         """Final transcript -> client, then start the reply. `later_pending`: a later utterance
         has already ended and is still being transcribed."""
         if text and settings.stt.drop_hallucinations and is_noise_transcript(text):
-            logger.info("dropped noise transcript: %r", text)
+            log_event(logger, "HEARD", f"ignored as noise: {quote(text)}", timing.stt_note())
             text = ""  # client clears its live line; no LLM call
+        elif text:
+            timing.heard_s = timing.since_speech()
+            log_event(logger, "HEARD", quote(text), timing.stt_note())
+        else:
+            logger.debug("nothing to answer (no words, or another voice)")
         await ws.send_json({"type": "transcript", "text": text, "final": True})
         paused = reply if reply is not None and reply.paused else None
         if not text:
@@ -279,8 +333,8 @@ async def talk(
         if paused is not None:
             # Continuation of the unfinished sentence: drop the unseen reply; the memory keeps
             # the first part, so the model answers both parts as one question.
-            logger.info("continuation %r merged with %r", text, paused.text)
-        start_reply(text, later_pending)
+            log_event(logger, "PAUSE", f"answered together with {quote(paused.text)}")
+        start_reply(text, timing, later_pending)
 
     async def voice_check(audio: bytes) -> Check | None:
         """SPEAKER_LOCK check in a worker thread; None if the model fails (then accept)."""
@@ -324,15 +378,13 @@ async def talk(
             raise
         if result is None:
             return text
-        score = "-" if result.score is None else f"{result.score:.2f}"
-        logger.info(
-            "speaker %s (score %s, %d ms speech, check %d ms): %r",
-            result.verdict,
-            score,
-            result.speech_ms,
-            result.took_ms,
-            text,
-        )
+        who = VOICE_LABELS[result.verdict]
+        if result.score is not None:
+            who += f" · score {result.score:.2f}"
+        if not result.accepted and text:
+            who += f" · {quote(text)}"  # to see whether it was the user (threshold too strict)
+        note = f"{result.speech_ms / 1000:.1f} s speech · check {result.took_ms} ms"
+        log_event(logger, "VOICE", who, note)
         if not result.accepted:
             if drop is not None:
                 drop()
@@ -343,12 +395,14 @@ async def talk(
         # Only real speech teaches the voice: noise / hallucinations ("Thank you.") never do.
         noise = settings.stt.drop_hallucinations and is_noise_transcript(text)
         if text and not noise and speaker.learn(result):
-            logger.info("speaker enrolled from %d ms of speech", result.speech_ms)
+            note = f"{result.speech_ms / 1000:.1f} s speech"
+            log_event(logger, "VOICE", "saved as the user's voice", note)
             await ws.send_json({"type": "speaker", "event": "enrolled", "score": None})
         return text
 
     def end_utterance(
         get_text: Callable[[], Awaitable[str]],
+        timing: _Timing,
         audio: bytes = b"",
         drop: Callable[[], None] | None = None,
     ) -> None:
@@ -372,7 +426,7 @@ async def talk(
                     text = await check_speaker(get_text, audio, drop)
                     if previous is not None:
                         await asyncio.wait([previous])  # transcripts still go out in order
-                await finish_turn(text, later_pending=number != ended)
+                await finish_turn(text, timing, later_pending=number != ended)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -386,30 +440,27 @@ async def talk(
         last_final.add_done_callback(final_tasks.discard)
 
     async def final_text(
-        ending: STTSession, ending_tracker: TurnTracker | None, size: int, clip: bytes = b""
+        ending: STTSession,
+        ending_tracker: TurnTracker | None,
+        size: int,
+        timing: _Timing,
+        clip: bytes = b"",
     ) -> str:
-        started = time.perf_counter()
-        text, source = None, type(stt).__name__
+        text = None
         if ending_tracker is not None:
             try:
                 if isinstance(stt, BatchSTT):  # streaming finish() is cheap: no reuse needed
                     text = await ending_tracker.text_covering(size - reuse_tolerance)
-                    source = "reused turn check"
             finally:
                 ending_tracker.close()  # queued turn checks are skipped, not decoded
         if text is None:
-            source = type(stt).__name__
+            started = time.perf_counter()
             ending.context = stt_context()  # now includes an unfinished previous part
             text = await ending.finish()
-        logger.info(
-            "STT %s: %.2f s for %.1f s of audio",
-            source,
-            time.perf_counter() - started,
-            size / (STT_SAMPLE_RATE * 2),
-        )
+            timing.stt_s = time.perf_counter() - started
         if clip:
             path = await asyncio.to_thread(save_utterance, settings.stt.save_audio_dir, clip, text)
-            logger.info("saved clip %s", path.name)
+            logger.debug("saved clip %s", path.name)
         return text
 
     async def transcribe_so_far(pcm: bytes, wanted: Callable[[], bool]) -> str | None:
@@ -426,7 +477,7 @@ async def talk(
         async def run() -> None:
             result = await voice_check(audio)
             if result is not None and result.verdict == Verdict.OTHER and session is checked:
-                logger.info("other voice (score %.2f): turn checks stopped", result.score)
+                logger.debug("other voice (score %.2f): turn checks stopped", result.score)
                 close_tracker()
 
         task = asyncio.create_task(run())
@@ -451,15 +502,19 @@ async def talk(
             if session is not this_session:  # utterance already ended via speech_end/cancel
                 return
             session, tracker = None, None
-            logger.info(
-                "turn detected after %.1f s of speech: %r", time.perf_counter() - started, text
+            log_event(
+                logger,
+                "PAUSE",
+                "sentence complete: answering without waiting for silence",
+                f"after {time.perf_counter() - started:.1f} s of speech",
             )
             await ws.send_json({"type": "turn_detected"})
 
             async def detected_text() -> str:
                 return text
 
-            end_utterance(detected_text, bytes(recorded))
+            timing = _Timing(audio_s=audio_bytes / BYTES_PER_S)
+            end_utterance(detected_text, timing, bytes(recorded))
 
         tracker = TurnTracker(transcribe_so_far, detector, window_bytes, on_complete)
 
@@ -517,9 +572,13 @@ async def talk(
                     audio = bytes(recorded)
                     clip = audio if settings.stt.save_audio else b""
                     session, tracker = None, None
-                    logger.info("speech_end received (%.1f s of audio)", size / 32_000)
+                    timing = _Timing(audio_s=size / BYTES_PER_S)
+                    logger.debug("speech_end received (%.1f s of audio)", timing.audio_s)
                     end_utterance(
-                        lambda e=ending, t=ending_tracker, s=size, c=clip: final_text(e, t, s, c),
+                        lambda e=ending, t=ending_tracker, s=size, m=timing, c=clip: final_text(
+                            e, t, s, m, c
+                        ),
+                        timing,
                         audio,
                         ending_tracker.close if ending_tracker is not None else None,
                     )
@@ -529,6 +588,8 @@ async def talk(
                     if reply is not None and reply.paused:
                         reply.resume()  # misfire, not a continuation
                 case "interrupt":
+                    if reply is not None and reply.task is not None and not reply.task.done():
+                        log_event(logger, "STOP", "user interrupted the reply")
                     cancel_reply()
                 case "set_language":
                     requested = str(event.get("language") or "")
@@ -537,13 +598,13 @@ async def talk(
                         await ws.send_json({"type": "error", "message": message})
                         continue
                     language = requested
-                    logger.info("language set to %s", language)
+                    log_event(logger, "CONNECT", f"language set to {language}")
                 case "reset_speaker":
                     if speaker is None:
                         await ws.send_json({"type": "speaker", "event": "disabled", "score": None})
                         continue
                     speaker.reset()
-                    logger.info("speaker lock reset: the next speaker is enrolled")
+                    log_event(logger, "VOICE", "reset: the next speaker becomes the user")
                     await ws.send_json({"type": "speaker", "event": "reset", "score": None})
                 case other:
                     await ws.send_json({"type": "error", "message": f"unknown type: {other!r}"})
@@ -554,3 +615,6 @@ async def talk(
         for task in list(final_tasks):
             task.cancel()
         cancel_reply()
+        log_event(
+            logger, "CONNECT", "disconnected", f"after {time.perf_counter() - connected_at:.0f} s"
+        )

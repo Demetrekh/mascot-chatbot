@@ -7,6 +7,7 @@ import wave
 import httpx
 
 from app.config import STT_SAMPLE_RATE
+from app.logs import quote
 from app.services.stt.base import BatchSTT, whisper_language
 
 logger = logging.getLogger(__name__)
@@ -53,7 +54,7 @@ class OpenRouterSTT(BatchSTT):
         self._client = httpx.Client(
             headers={"Authorization": f"Bearer {api_key}"}, timeout=timeout_s
         )
-        logger.info(
+        logger.debug(
             "openrouter STT: model=%s provider=%s per-language=%s",
             model,
             provider or "OpenRouter default",
@@ -65,7 +66,7 @@ class OpenRouterSTT(BatchSTT):
         OpenRouter pick a provider, so the first real sentence isn't the slow one."""
         started = time.perf_counter()
         self.transcribe(bytes(16_000))
-        logger.info("openrouter STT warmed up in %.2f s", time.perf_counter() - started)
+        logger.debug("openrouter STT warmed up in %.2f s", time.perf_counter() - started)
 
     def transcribe(
         self, pcm: bytes, *, fast: bool = False, prompt: str = "", language: str = ""
@@ -94,12 +95,12 @@ class OpenRouterSTT(BatchSTT):
             # Body only (never the request headers): it holds the error message, not the key.
             raise RuntimeError(f"OpenRouter STT {response.status_code}: {response.text[:300]}")
         text = (response.json().get("text") or "").strip()
-        logger.info(
-            "openrouter STT [%s, %s]: %.2f s for %.1f s of audio -> %r",
+        logger.debug(
+            "openrouter STT [%s, %s]: %.2f s for %.1f s of audio -> %s",
             code or "auto",
             model,
             time.perf_counter() - started,
             len(pcm) / (STT_SAMPLE_RATE * 2),
-            text[:60],
+            quote(text, 60),
         )
         return text

@@ -1,7 +1,8 @@
 import os
 from enum import StrEnum
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, BeforeValidator, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Audio format the client (browser VAD) sends to /talk: PCM16, mono.
@@ -142,8 +143,23 @@ class SpeakerSettings(BaseModel):
 
 
 class QdrantSettings(BaseModel):
-    host: str = "localhost"  # QDRANT_HOST
+    host: str = "localhost"  # QDRANT_HOST: host name or full https://... address
     api_key: SecretStr | None = None  # QDRANT_API_KEY (not needed for local Qdrant)
+    collection: str = "aimascot_gemini_embedding_2"  # QDRANT_COLLECTION
+
+
+class GeminiSettings(BaseModel):
+    api_key: SecretStr | None = None  # GEMINI_API_KEY (embeddings for document search)
+
+
+class LogSettings(BaseModel):
+    # LOG_LEVEL: DEBUG adds details: each transcription, turn checks, model settings
+    level: Annotated[Literal["DEBUG", "INFO", "WARNING", "ERROR"], BeforeValidator(str.upper)] = (
+        "INFO"
+    )
+    color: Literal["auto", "always", "never"] = "auto"  # LOG_COLOR: auto = not into files
+    # LOG_TEXT: show what users and the bot say. Set false when real users connect.
+    text: bool = True
 
 
 class Settings(BaseSettings):
@@ -156,6 +172,8 @@ class Settings(BaseSettings):
       TURN_DETECTOR=true           -> settings.turn.detector
       OPENROUTER_API_KEY=...       -> settings.openrouter.api_key
       QDRANT_HOST=...              -> settings.qdrant.host
+      GEMINI_API_KEY=...           -> settings.gemini.api_key
+      LOG_LEVEL=DEBUG              -> settings.log.level
     """
 
     model_config = SettingsConfigDict(
@@ -171,6 +189,8 @@ class Settings(BaseSettings):
     turn: TurnSettings = Field(default_factory=TurnSettings)
     speaker: SpeakerSettings = Field(default_factory=SpeakerSettings)
     qdrant: QdrantSettings = Field(default_factory=QdrantSettings)
+    gemini: GeminiSettings = Field(default_factory=GeminiSettings)
+    log: LogSettings = Field(default_factory=LogSettings)
 
 
 settings = Settings()

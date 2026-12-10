@@ -1,54 +1,73 @@
-from dotenv import load_dotenv
-load_dotenv()
-import os
-from langchain_core.tools import BaseTool, ArgsSchema
-from qdrant_client import models as qmodels
-from pydantic import Field
+import asyncio
+import logging
+import time
+from functools import lru_cache
+
 from google import genai
 from google.genai import types
+from langchain_core.tools import ArgsSchema, BaseTool
+from pydantic import BaseModel, Field
 
-
+from app.config import settings
 from app.dependencies import qdrant_client
+from app.logs import log_event, quote
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+logger = logging.getLogger(__name__)
 
-ai = genai.Client(api_key="GEMINI_API_KEY")
+
+@lru_cache
+def get_gemini() -> genai.Client:
+    """Created on first use, so echo mode and tests need no Gemini key."""
+    if settings.gemini.api_key is None:
+        raise ValueError("GEMINI_API_KEY is not set")
+    return genai.Client(api_key=settings.gemini.api_key.get_secret_value())
+
+
+class SearchInput(BaseModel):
+    query: str = Field(description="What to search for, as a full question or phrase")
 
 
 class DataRetriever(BaseTool):
-    name: str = "documents retriever"
-    description: str = "Retrieve documents from the knowledge base"
-    args_schema: ArgsSchema = ArgsSchema(name)
-    top_k: int = 5
+    name: str = "search_documents"  # no spaces: LLM providers reject them in tool names
+    description: str = "Search the knowledge base for facts needed to answer the user."
+    args_schema: ArgsSchema = SearchInput
+    top_k: int = 3
+    # Model and dimensions must match the ones the collection was built with
     embeddings_model: str = "gemini-embedding-2"
+    dimensions: int = 768
+    timeout_s: float = 4.0  # the user is waiting for a spoken reply
 
-    def _run(
-            self,
-            query:str = Field(description="search query, which will be then transferred to vectors for vector search in database"),
-            collection_name:str = Field(default="aimascot_gemini_embedding_2")
-    ):
-        """Run the tool with the given query."""
-        raise NotImplementedError("You should not be doing this.")
+    def _run(self, query: str):
+        raise NotImplementedError("DataRetriever is async only")
 
-    async def _arun(
-            self,
-            query: str = Field(
-                description="search query, which will be then transferred to vectors for vector search in database"),
-            collection_name: str = Field(default="aimascot_gemini_embedding_2", description="name of the collection which will be searched")
-    ):
-        """Run the tool with the given query."""
-        gemini_res = await ai.aio.models.embed_content(model="gemini-embedding-2", contents=query,
-                                      config=types.EmbedContentConfig(output_dimensionality=768))
+    async def _arun(self, query: str):
+        """Search; on failure tell the model instead of failing the whole reply."""
+        started = time.perf_counter()
+        try:
+            found = await asyncio.wait_for(self._search(query), self.timeout_s)
+            note = f"{len(found)} docs · {time.perf_counter() - started:.2f} s"
+            log_event(logger, "SEARCH", quote(query), note)
+            return found
+        except TimeoutError:
+            logger.error("document search failed: no answer within %.1f s", self.timeout_s)
+            return "Search is unavailable right now."
+        except Exception:
+            logger.exception("document search failed")
+            return "Search is unavailable right now."
 
-        query_vec = gemini_res.embeddings[0].values
-
+    async def _search(self, query: str) -> list[dict]:
+        gemini_res = await get_gemini().aio.models.embed_content(
+            model=self.embeddings_model,
+            contents=query,
+            config=types.EmbedContentConfig(output_dimensionality=self.dimensions),
+        )
         search_result = await qdrant_client.query_points(
-            collection_name="my_collection",
-            query=query_vec,
+            collection_name=settings.qdrant.collection,
+            query=gemini_res.embeddings[0].values,
             limit=self.top_k,
             with_payload=True,
         )
-
-        return [{"title": p.payload.get("title"), "content": p.payload.get("content")} for p in search_result.points]
-
-
+        return [
+            {"title": p.payload.get("title"), "content": p.payload.get("content")}
+            for p in search_result.points
+        ]

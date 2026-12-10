@@ -71,7 +71,7 @@ class SherpaEncoder:
         self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(config)
         self._lock = threading.Lock()  # one extraction at a time (they take a few ms)
         self.embed(bytes(STT_SAMPLE_RATE * 2))  # warm-up (1 s of silence)
-        logger.info(
+        logger.debug(
             "speaker model %s loaded in %.2f s (dim %d)",
             path.name,
             time.perf_counter() - started,

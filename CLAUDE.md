@@ -48,7 +48,9 @@ Mic audio → STT → LLM (streaming text + emotion) → TTS (streaming audio) �
   if still transcribing) pauses it; the continuation replaces it (memory keeps part 1) and is
   transcribed with part 1 as STT context. LLM latency: `OPENROUTER_REASONING_EFFORT` (default none), `OPENROUTER_PROVIDER_SORT`.
 - **TTS**: Kokoro (cheap, local). Needs `espeak-ng` installed on the system.
-- **Memory/RAG**: Qdrant (`qdrant-client`).
+- **RAG**: agent tool `search_documents` (`app/services/tools/retriever.py`): Gemini embedding (768 dims) →
+  Qdrant (`QDRANT_HOST` = full URL, `QDRANT_COLLECTION`). Cancelled searches leave unanswered tool calls in
+  memory; `drop_unanswered_tool_calls` middleware hides them from the LLM.
 - **Frontend (`frontend/`, planned)**: Rive `.riv` avatar (`@rive-app/canvas`) + `wawa-lipsync` (npm).
   Lip sync runs in the browser on the audio actually being played → visemes drive Rive state machine inputs;
   emotion tag drives an emotion input. JS deps go in `frontend/package.json`, never `pyproject.toml`.
@@ -68,6 +70,8 @@ test language (low-resource: a good stress test). Parakeet, Vosk and Kokoro are 
 - Secrets in `.env` (gitignored). Don't read or print it.
 - Lint: `ruff check . && ruff format .` · Tests: `pytest` (`tests/conftest.py` blocks the real `.env`)
 - Config: nested settings in `app/config.py`; `.env` names are `<GROUP>_<FIELD>` (e.g. `STT_PROVIDER`).
+- Logs: `app/logs.py`, one line per event (`log_event`: stage, connection id, note). Wrap conversation text in
+  `quote()` so `LOG_TEXT=false` (for real users) hides it. `LOG_LEVEL=DEBUG`: STT / turn-check details.
 
 ## Current status
 - [x] .gitignore, pyproject.toml

@@ -4,6 +4,7 @@ import time
 import numpy as np
 from faster_whisper import WhisperModel
 
+from app.logs import quote
 from app.services.stt.base import BatchSTT, PartialConfig, whisper_language
 
 logger = logging.getLogger(__name__)
@@ -53,7 +54,7 @@ class FasterWhisperSTT(BatchSTT):
         self._vad_filter = vad_filter
         self._beam_size = beam_size
         ct2 = self._model.model  # the underlying CTranslate2 model: what was actually chosen
-        logger.info(
+        logger.debug(
             "faster-whisper loaded: model=%s device=%s compute_type=%s cpu_threads=%s beam=%s "
             "vad_filter=%s",
             model_size,
@@ -76,7 +77,7 @@ class FasterWhisperSTT(BatchSTT):
             without_timestamps=True,
         )
         list(segments)  # segments are lazy; consume to actually run the model
-        logger.info("faster-whisper warmed up in %.2f s", time.perf_counter() - started)
+        logger.debug("faster-whisper warmed up in %.2f s", time.perf_counter() - started)
 
     def transcribe(
         self, pcm: bytes, *, fast: bool = False, prompt: str = "", language: str = ""
@@ -86,13 +87,13 @@ class FasterWhisperSTT(BatchSTT):
             return ""
         started = time.perf_counter()
         text = self._decode(audio, fast, prompt, language)
-        logger.info(
-            "whisper %s [%s]: %.2f s for %.1f s of audio -> %r",
+        logger.debug(
+            "whisper %s [%s]: %.2f s for %.1f s of audio -> %s",
             "fast" if fast else "final",
             whisper_language(language, self._language) or "auto",
             time.perf_counter() - started,
             audio.size / 16_000,
-            text[:60],
+            quote(text, 60),
         )
         return text
 
