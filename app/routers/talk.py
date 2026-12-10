@@ -31,7 +31,8 @@ Protocol
     {"type": "error", "message": str}
     {"type": "speaker", "event": str, "score": float | null}
         SPEAKER_LOCK: "enrolled" (this voice is now the user), "other" (another voice: the
-        utterance is ignored, its final transcript is ""), "reset", "disabled" (lock is off).
+        utterance is ignored, its final transcript is ""; also has "text": what was ignored),
+        "reset", "disabled" (lock is off).
 Final transcripts that are noise/hallucinations ("Thank you.") are sent as text="" with no reply
 (STT_DROP_HALLUCINATIONS). Audio arriving without speech_start implicitly starts an utterance
 (also audio that keeps coming after turn_detected). A new final transcript while a reply is
@@ -60,7 +61,7 @@ from app.config import STT_SAMPLE_RATE, settings
 from app.services.llm import Emotion, Heard, get_agent, split_emotion, split_heard, stream_reply
 from app.services.llm.agent import is_supported_language
 from app.services.llm.emotion import strip_stray_tags
-from app.services.speaker import Encoder, SpeakerLock, Verdict, get_speaker_encoder
+from app.services.speaker import Encoder, SpeakerLock, get_speaker_encoder
 from app.services.stt import STT, BatchSTT, STTSession, get_stt
 from app.services.stt.filters import is_noise_transcript
 from app.services.stt.recordings import save_utterance
@@ -295,12 +296,20 @@ async def talk(
             logger.exception("speaker check failed; utterance accepted")
             return text
         score = "-" if result.score is None else f"{result.score:.2f}"
-        logger.info("speaker %s (score %s): %r", result.verdict, score, text)
-        if result.verdict in (Verdict.ENROLLED, Verdict.OTHER):
-            await ws.send_json(
-                {"type": "speaker", "event": result.verdict.value, "score": result.score}
-            )
-        return text if result.accepted else ""
+        logger.info(
+            "speaker %s (score %s, %d ms speech): %r", result.verdict, score, result.speech_ms, text
+        )
+        if not result.accepted:
+            # The text is sent along so you can see whether it was you (threshold too strict).
+            event = {"type": "speaker", "event": "other", "score": result.score, "text": text}
+            await ws.send_json(event)
+            return ""
+        # Only real speech teaches the voice: noise / hallucinations ("Thank you.") never do.
+        noise = settings.stt.drop_hallucinations and is_noise_transcript(text)
+        if text and not noise and speaker.learn(result):
+            logger.info("speaker enrolled from %d ms of speech", result.speech_ms)
+            await ws.send_json({"type": "speaker", "event": "enrolled", "score": None})
+        return text
 
     def end_utterance(get_text: Callable[[], Awaitable[str]], audio: bytes = b"") -> None:
         """Finalize an utterance in the background; results go out in utterance order.

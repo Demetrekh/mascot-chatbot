@@ -120,11 +120,16 @@ class SpeakerSettings(BaseModel):
     # utterance logs its score: raise it if other people get through, lower it if you get
     # ignored. Typical: same person ~0.5-0.8, different people ~0.0-0.3.
     threshold: float = 0.4
+    # Durations count speech only (silence and noise around the words are cut away first).
     # SPEAKER_MIN_AUDIO_MS: shorter utterances ("yes", "no") give unreliable voiceprints: they
     # are always let through (and not used for enrollment).
-    min_audio_ms: int = 1000
-    # SPEAKER_ENROLL_MIN_MS: the first utterance at least this long becomes the user's voice.
-    enroll_min_ms: int = 1500
+    min_audio_ms: int = 500
+    # SPEAKER_ENROLL_MIN_MS: the first real (non-noise) utterance with at least this much speech
+    # becomes the user's voice; also the minimum for refining it later.
+    enroll_min_ms: int = 700
+    # SPEAKER_ENROLL_TOTAL_MS: until this much of the user's speech is collected, every matching
+    # utterance refines the voiceprint (a weak first "Hello" improves quickly).
+    enroll_total_ms: int = 3000
     # SPEAKER_MODEL_REPO / _MODEL_FILE: WeSpeaker ResNet34 (VoxCeleb, CC-BY-4.0, ONNX, ~27 MB),
     # downloaded to SPEAKER_MODEL_DIR on first start.
     model_repo: str = "Wespeaker/wespeaker-voxceleb-resnet34-LM"

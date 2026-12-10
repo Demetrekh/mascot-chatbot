@@ -9,7 +9,7 @@ saved).
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
@@ -27,6 +27,10 @@ REFINE_MARGIN = 0.1  # score above the threshold needed to update the voiceprint
 
 
 class Encoder(Protocol):
+    def speech(self, pcm: bytes) -> bytes:
+        """Only the speech parts of PCM16 16 kHz mono audio (b"" if none). Blocking."""
+        ...
+
     def embed(self, pcm: bytes) -> np.ndarray:
         """L2-normalized voiceprint of PCM16 16 kHz mono audio. Blocking."""
         ...
@@ -48,6 +52,11 @@ class WeSpeakerEncoder:
         self._input = self._session.get_inputs()[0].name  # "feats"
         self.embed(bytes(STT_SAMPLE_RATE * 2))  # warm-up (1 s of silence)
         logger.info("speaker model loaded in %.2f s", time.perf_counter() - started)
+
+    def speech(self, pcm: bytes) -> bytes:
+        from app.services.speaker.speech import speech_only  # Silero VAD, loaded when used
+
+        return speech_only(pcm)
 
     def embed(self, pcm: bytes) -> np.ndarray:
         samples = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16)
@@ -71,7 +80,7 @@ def get_speaker_encoder() -> Encoder | None:
 class Verdict(StrEnum):
     SHORT = "short"  # too short to judge: let through
     WAITING = "waiting"  # no voice enrolled yet, too short to enroll: let through
-    ENROLLED = "enrolled"  # became the user's voice
+    ENROLLED = "enrolled"  # no voice yet: becomes the user's voice (once learned)
     MATCH = "match"
     OTHER = "other"  # someone else: ignore
 
@@ -80,6 +89,8 @@ class Verdict(StrEnum):
 class Check:
     verdict: Verdict
     score: float | None = None  # similarity to the user's voice (MATCH / OTHER)
+    speech_ms: int = 0  # speech in the utterance (silence and noise cut away)
+    embedding: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     @property
     def accepted(self) -> bool:
@@ -87,13 +98,22 @@ class Check:
 
 
 class SpeakerLock:
-    """Per connection. `check()` is blocking (model inference): call via asyncio.to_thread."""
+    """Per connection. Two steps, so noise never becomes the user's voice:
+
+    1. `check(pcm)`: is this the user? Blocking (VAD + model): call via asyncio.to_thread.
+       Runs while the utterance is transcribed. Changes nothing.
+    2. `learn(check)`: once the transcript shows it was real speech, enroll / refine the voice.
+
+    Enrollment is provisional until ENROLL_TOTAL_MS of the user's speech has been collected:
+    until then every matching utterance refines the voiceprint, so a weak first one ("Hello",
+    0.6 s) improves quickly. After that only clearly matching ones do.
+    """
 
     def __init__(self, encoder: Encoder, cfg: SpeakerSettings) -> None:
         self._encoder = encoder
         self._cfg = cfg
-        self._voice: np.ndarray | None = None  # running sum of accepted voiceprints
-        self._count = 0
+        self._voice: np.ndarray | None = None  # sum of accepted voiceprints, weighted by ms
+        self._voice_ms = 0  # speech the voiceprint is built from
 
     @property
     def enrolled(self) -> bool:
@@ -101,24 +121,38 @@ class SpeakerLock:
 
     def reset(self) -> None:
         """Forget the voice: the next long-enough utterance enrolls again."""
-        self._voice, self._count = None, 0
+        self._voice, self._voice_ms = None, 0
 
     def check(self, pcm: bytes) -> Check:
-        ms = len(pcm) // BYTES_PER_MS
+        speech = self._encoder.speech(pcm)
+        ms = len(speech) // BYTES_PER_MS
         if ms < self._cfg.min_audio_ms:
-            return Check(Verdict.SHORT)
-        long_enough = ms >= self._cfg.enroll_min_ms
-        if self._voice is None and not long_enough:
-            return Check(Verdict.WAITING)
-        embedding = self._encoder.embed(pcm)
+            return Check(Verdict.SHORT, speech_ms=ms)
+        if self._voice is None and ms < self._cfg.enroll_min_ms:
+            return Check(Verdict.WAITING, speech_ms=ms)
+        embedding = self._encoder.embed(speech)
         if self._voice is None:
-            self._voice, self._count = embedding, 1
-            return Check(Verdict.ENROLLED)
-        score = float(np.dot(_normalize(self._voice), embedding))
-        if score < self._cfg.threshold:
-            return Check(Verdict.OTHER, score)
-        # Refine the voiceprint only with long, clearly matching utterances, so a borderline
-        # other voice can't slowly pull it towards itself.
-        if long_enough and score >= self._cfg.threshold + REFINE_MARGIN:
-            self._voice, self._count = self._voice + embedding, self._count + 1
-        return Check(Verdict.MATCH, score)
+            return Check(Verdict.ENROLLED, speech_ms=ms, embedding=embedding)
+        score = self._score(embedding)
+        verdict = Verdict.MATCH if score >= self._cfg.threshold else Verdict.OTHER
+        return Check(verdict, score, ms, embedding)
+
+    def learn(self, check: Check) -> bool:
+        """Use an accepted, real (non-noise) utterance for the voiceprint. True if this
+        enrolled the voice (first time since start/reset)."""
+        if check.embedding is None or not check.accepted:
+            return False
+        weighted = check.embedding * check.speech_ms
+        if self._voice is None:
+            self._voice, self._voice_ms = weighted, check.speech_ms
+            return True
+        provisional = self._voice_ms < self._cfg.enroll_total_ms
+        # After enrollment, only long, clearly matching utterances refine the voiceprint, so a
+        # borderline other voice can't slowly pull it towards itself.
+        needed = self._cfg.threshold + (0.0 if provisional else REFINE_MARGIN)
+        if check.speech_ms >= self._cfg.enroll_min_ms and self._score(check.embedding) >= needed:
+            self._voice, self._voice_ms = self._voice + weighted, self._voice_ms + check.speech_ms
+        return False
+
+    def _score(self, embedding: np.ndarray) -> float:
+        return float(np.dot(_normalize(self._voice), embedding))

@@ -248,8 +248,15 @@
 
     function newTurn(tEnd) {
         const turn = {n: ++turnCount, tEnd, corrected: false, replied: false};
-        sttQueue.push(turn);
+        // Only turns the server actually received get a transcript; while disconnected the
+        // audio goes nowhere, and queuing those turns would shift all later timings.
+        if (ws && ws.readyState === WebSocket.OPEN) sttQueue.push(turn);
         return turn;
+    }
+
+    function resetTurnTimings() {
+        sttQueue.length = 0;   // the server lost those utterances with the connection
+        replyTurn = null;
     }
 
     function since(turn) {
@@ -563,6 +570,7 @@
         ws.onerror = (err) => console.error("WebSocket error:", err);
 
         ws.onclose = () => {
+            resetTurnTimings();
             if (!connectionLost) log("Connection lost (server stopped or restarting?), reconnecting...", "msg-info");
             connectionLost = true;
             setStatus("Reconnecting...");
@@ -731,7 +739,8 @@
                 log("Voice remembered: other voices will be ignored", "msg-info");
                 break;
             case "other":
-                log(`Ignored another voice${score}`, "msg-info");
+                // What was ignored, so you can tell whether it was you (threshold too strict)
+                log(`Ignored another voice${score}: "${msg.text || "…"}"`, "msg-info");
                 break;
             case "reset":
                 log("Voice forgotten: the next person who speaks becomes the user", "msg-info");
