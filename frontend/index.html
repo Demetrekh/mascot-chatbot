@@ -138,9 +138,12 @@
     let vadInstance = null;
     let isSpeaking = false;   // true while VAD says user is talking
     let tSpeechEnd = null;    // performance.now() at onSpeechEnd; used to log time to first audio
+    let tSpeechStart = null;  // performance.now() at onSpeechStart; used to log utterance length
+    let tTurn = null;         // like tSpeechEnd, but kept for the first reply text (timing logs only)
     // Rolling buffer of the most recent mic frames (Int16Array, 512 samples = 32 ms each).
     // The VAD needs a few hundred ms to be sure it heard speech; this recovers that audio.
     const PREROLL_FRAMES = 12;   // ~384 ms
+    const REDEMPTION_MS = 500;   // VAD silence wait before onSpeechEnd (see startVAD)
     const preRoll = [];
 
     // ── Partial transcript state
@@ -175,13 +178,17 @@
     }
 
     // ── Audio playback context (for TTS audio from server) ──────────
+    // Each chunk is scheduled the moment it arrives, to start exactly where the previous one
+    // ends (gapless). Scheduling the next chunk from the previous one's `onended` left a gap of a
+    // few ms every 200 ms, which sounded like crackle.
     const playbackCtx = new AudioContext({sampleRate: 24000});
-    const audioQueue = [];
-    let isQueuePlaying = false;
-    let isPlaying = false;
-    let currentSource = null;
-    let nextTime = 0;
+    const scheduled = new Set();   // sources started or waiting to start
+    let isPlaying = false;         // mascot is speaking (a reply's audio is playing or due)
+    let nextTime = 0;              // where the next chunk starts (playbackCtx time)
     let dropAudio = false;
+    let drainTimer = null;         // waits for more audio before declaring playback done
+    const DRAIN_WAIT_MS = 600;     // how long to wait for the next sentence's audio
+    const START_LEAD_S = 0.03;     // small lead when (re)starting, so the first chunk isn't clipped
 
     // ── Helpers ─────────────────────────────────────────────────────
     function log(text, cls = "msg-info") {
@@ -206,56 +213,63 @@
         return int16;
     }
 
-    /** Queue a PCM16 24kHz mono chunk for playback */
+    /** Schedule a PCM16 24kHz mono chunk right after the audio already scheduled. */
     function queueAudio(pcm16Bytes) {
-        if (dropAudio) return;
+        if (dropAudio) {
+            console.warn("[audio] dropping chunk, dropAudio=true");
+            return;
+        }
         const int16 = new Int16Array(pcm16Bytes);
         const float32 = new Float32Array(int16.length);
         for (let i = 0; i < int16.length; i++) {
             float32[i] = int16[i] / 32768;
         }
-        audioQueue.push(float32);
-        if (!isQueuePlaying) {
-            nextTime = playbackCtx.currentTime;
-            playNext();
+        if (drainTimer) {
+            clearTimeout(drainTimer);
+            drainTimer = null;
         }
-    }
-
-    function playNext() {
-        if (audioQueue.length === 0) {
-            isQueuePlaying = false;
-            isPlaying = false;
-            currentSource = null;
-            mascotEl.className = "listening";
-            return;
-        }
-        isQueuePlaying = true;
-        isPlaying = true;
-        mascotEl.className = "speaking";
-        const samples = audioQueue.shift();
-        const buffer = playbackCtx.createBuffer(1, samples.length, 24000);
-        buffer.copyToChannel(samples, 0);
+        const buffer = playbackCtx.createBuffer(1, float32.length, 24000);
+        buffer.copyToChannel(float32, 0);
         const source = playbackCtx.createBufferSource();
         source.buffer = buffer;
         source.connect(playbackCtx.destination);
-        source.onended = playNext;
-        currentSource = source;
-        const startAt = Math.max(playbackCtx.currentTime, nextTime);
+        // Behind (first chunk, or the audio ran dry): start now. Otherwise continue seamlessly.
+        const startAt = Math.max(nextTime, playbackCtx.currentTime + START_LEAD_S);
         source.start(startAt);
         nextTime = startAt + buffer.duration;
+        scheduled.add(source);
+        source.onended = () => {
+            scheduled.delete(source);
+            if (scheduled.size === 0 && isPlaying && !drainTimer) {
+                // The next sentence's audio may still be on its way.
+                drainTimer = setTimeout(finishPlayback, DRAIN_WAIT_MS);
+            }
+        };
+        isPlaying = true;
+        mascotEl.className = "speaking";
+    }
+
+    function finishPlayback() {
+        console.log("[audio] finishPlayback, scheduled:", scheduled.size);
+        isPlaying = false;
+        drainTimer = null;
+        mascotEl.className = "listening";
+    }
+
+    /** Stop and forget all scheduled audio. */
+    function clearAudio() {
+        if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; }
+        for (const source of scheduled) {
+            source.onended = null;
+            try { source.stop(); } catch (_) {}
+        }
+        scheduled.clear();
+        nextTime = 0;
+        isPlaying = false;
     }
 
     function stopPlayback() {
-        audioQueue.length = 0;
-        if (currentSource) {
-            try {
-                currentSource.stop();
-            } catch (_) {
-            }
-            currentSource = null;
-        }
-        isQueuePlaying = false;
-        isPlaying = false;
+        clearAudio();
         dropAudio = true;
         mascotEl.className = "listening";
     }
@@ -287,7 +301,6 @@
         };
         ws.onmessage = (event) => {
             if (event.data instanceof ArrayBuffer) {
-                log(`[TTS audio: ${event.data.byteLength} bytes]`);
                 // Binary = TTS audio chunk (PCM16, 24kHz, mono)
                 if (tSpeechEnd !== null) {
                     // Excludes the redemptionMs silence wait that happened before onSpeechEnd
@@ -300,7 +313,8 @@
                 switch (msg.type) {
                     case "transcript":
                         console.log("[WS] transcript received", performance.now().toFixed(0), msg);
-                        log(`[transcript in ${(performance.now() - tSpeechEnd).toFixed(0)} ms]`);
+                        if (tSpeechEnd !== null)
+                            log(`[transcript in ${(performance.now() - tSpeechEnd).toFixed(0)} ms]`);
                         if (msg.final) {
                             commitFinal(msg.text);
                         } else {
@@ -317,6 +331,10 @@
                             if (msg.text) log(`Bot: ${msg.text}`, "msg-bot");
                         } else {
                             // Streaming chunk: append to live line
+                            if (tTurn !== null) {
+                                log(`[first reply text in ${(performance.now() - tTurn).toFixed(0)} ms]`);
+                                tTurn = null;
+                            }
                             if (!replyLine) {
                                 replyLine = document.createElement("div");
                                 replyLine.className = "msg-bot";
@@ -327,6 +345,15 @@
                             transcriptEl.scrollTop = transcriptEl.scrollHeight;
                         }
                         break;
+                    case "reply_cancel":
+                        // Server replaced the in-progress reply (speculative mismatch or
+                        // new utterance).  Clear the partial text and stop current audio,
+                        // but do NOT set dropAudio — the replacement reply's audio must
+                        // still play.  (For barge-in interrupts, onSpeechRealStart already
+                        // set dropAudio=true before this message arrives.)
+                        if (replyLine) { replyLine.remove(); replyLine = null; }
+                        clearAudio();
+                        break;
                     case "emotion":
                         log(`[emotion: ${msg.value}]`);
                         break;
@@ -336,6 +363,9 @@
                         break;
                     case "turn_end":
                         dropAudio = false;
+                        // No more audio coming — stop the drain wait immediately
+                        if (drainTimer) { clearTimeout(drainTimer); drainTimer = null; }
+                        if (scheduled.size === 0) finishPlayback();
                         setStatus("Listening...");
                         break;
                 }
@@ -349,20 +379,21 @@
         vadInstance = await vad.MicVAD.new({
             baseAssetPath: VAD_ASSET_PATH,
             onnxWASMBasePath: ORT_WASM_PATH,
-            positiveSpeechThreshold: 0.92,
+            positiveSpeechThreshold: 0.96,
             negativeSpeechThreshold: 0.50,
-            minSpeechFrames: 8,
+            minSpeechFrames: 16,
             // vad-web >= 0.0.31 takes the mic via getStream (a `stream` option is silently ignored).
             getStream: () => navigator.mediaDevices.getUserMedia({
                 audio: {
                     channelCount: 1,
                     echoCancellation: true,
                     noiseSuppression: true,
+                    autoGainControl: true,
                 }
             }),
             // Silence needed before onSpeechEnd fires. Library default is 1400 ms, which delays
             // every reply. Lower = faster replies but may cut you off in mid-sentence pauses.
-            redemptionMs: 900,
+            redemptionMs: REDEMPTION_MS,
             // Fires for every 32 ms frame (frame = Float32Array, 16 kHz).
             onFrameProcessed: (probs, frame) => {
                 const pcm16 = float32ToInt16(frame);   // copy, so the library can reuse its buffer
@@ -377,6 +408,7 @@
             onSpeechStart: () => {
                 console.log("[VAD] speech_start", performance.now().toFixed(0));
                 log(`[VAD start → ${performance.now().toFixed(0)} ms]`);
+                tSpeechStart = performance.now();
                 setStatus("Hearing you...");
                 if (ws && ws.readyState === WebSocket.OPEN) {
                     // Tell backend: audio chunks incoming, then send the buffered start of speech
@@ -411,13 +443,20 @@
                     log(`[VAD end → ${performance.now().toFixed(0)} ms]`);
                     isSpeaking = false;
                     tSpeechEnd = performance.now();
+                    tTurn = tSpeechEnd;
+                    if (tSpeechStart !== null) {
+                        // Includes the redemptionMs of trailing silence the VAD waited through.
+                        log(`[utterance ${(tSpeechEnd - tSpeechStart).toFixed(0)} ms, ` +
+                            `incl. ${REDEMPTION_MS} ms silence wait]`);
+                        tSpeechStart = null;
+                    }
                     setStatus("Processing...");
                     dropAudio = false;
                     if (ws && ws.readyState === WebSocket.OPEN) {
                         ws.send(JSON.stringify({type: "speech_end"}));
                     }
-                    vadInstance.pause();
-                    setTimeout(() => vadInstance.start(), 1500);
+                    // Don't pause VAD — keep it active so the user can barge in
+                    // during playback. onSpeechRealStart handles the interrupt.
             },
         });
         vadInstance.start();

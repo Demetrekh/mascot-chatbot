@@ -13,7 +13,8 @@ import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from app.config import STT_SAMPLE_RATE
+from app.config import STT_SAMPLE_RATE, settings
+from app.services.audio import is_speech, reduce_noise
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +32,18 @@ class STTSession(ABC):
     async def finish(self) -> str:
         """Speech ended: return the final transcript."""
 
+    def cancel(self) -> None:
+        """Utterance dropped without finish() (VAD misfire, replaced): release resources."""
+
 
 class STT(ABC):
     """A loaded STT model. Shared across connections; each utterance gets its own session."""
 
     @abstractmethod
     def create_session(self) -> STTSession: ...
+
+    async def warm_up(self) -> None:
+        """A client connected: prepare for its first utterance (e.g. open a connection)."""
 
 
 @dataclass(frozen=True)
@@ -100,4 +107,9 @@ class _BatchSession(STTSession):
 
     async def finish(self) -> str:
         self._task = None  # a still-running partial is ignored; its result is dropped
-        return await asyncio.to_thread(self._stt.transcribe, bytes(self._buffer))
+        pcm = bytes(self._buffer)
+        if settings.stt.audio_filter:
+            if not is_speech(pcm):
+                return ""
+            pcm = await asyncio.to_thread(reduce_noise, pcm)
+        return await asyncio.to_thread(self._stt.transcribe, pcm)

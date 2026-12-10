@@ -16,8 +16,12 @@ dependencies = [
     # TTS
     "kokoro>=0.9.4",
     "misaki[en]>=0.9.4",
+    # spaCy English model used by misaki (Kokoro G2P). Without it misaki tries to pip-install it at
+    # runtime, which hangs or fails server startup.
+    "en-core-web-sm",  # source URL in [tool.uv.sources]
     "soundfile>=0.12",
     "numpy>=1.26",
+    "noisereduce>=3.0",
     # STT (local, free; selected via STT_PROVIDER)
     "faster-whisper>=1.1",           # utterance-based
     "vosk>=0.3.45",                  # streaming
@@ -38,6 +42,9 @@ dev = [
     "pytest-asyncio>=0.24",
     "ruff>=0.8",
 ]
+
+[tool.uv.sources]
+en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
 
 [build-system]
 requires = ["hatchling"]

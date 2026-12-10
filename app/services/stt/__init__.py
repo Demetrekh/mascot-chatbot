@@ -40,5 +40,16 @@ def get_stt() -> STT:
                 language=cfg.language,
                 partials=partials,
             )
+        case STTProvider.DEEPGRAM:
+            from app.services.stt.deepgram_stt import DeepgramSTT
+
+            key = settings.deepgram.api_key
+            if key is None:
+                raise ValueError("DEEPGRAM_API_KEY is required when STT_PROVIDER=deepgram")
+            return DeepgramSTT(
+                api_key=key.get_secret_value(),
+                model=cfg.deepgram_model,
+                language=cfg.language,
+            )
 
     raise ValueError(f"Unknown STT provider: {cfg.provider}")

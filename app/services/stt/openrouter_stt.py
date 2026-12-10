@@ -41,7 +41,15 @@ class OpenRouterSTT(BatchSTT):
         key = settings.openrouter.api_key
         if key is None:
             raise ValueError("OPENROUTER_API_KEY is required for OpenRouter STT")
-        self._api_key = key.get_secret_value()
+        self._client = httpx.Client(
+            headers={
+                "Authorization": f"Bearer {key.get_secret_value()}",
+                "Content-Type": "application/json",
+            },
+            timeout=30.0,
+            # httpx drops idle connections after 5 s by default, so every turn re-did TLS.
+            limits=httpx.Limits(keepalive_expiry=120),
+        )
 
     def transcribe(self, pcm: bytes, *, fast: bool = False) -> str:
         if len(pcm) < 100:
@@ -52,18 +60,14 @@ class OpenRouterSTT(BatchSTT):
 
         model = "openai/whisper-large-v3-turbo" if fast else self._model
 
-        resp = httpx.post(
+        resp = self._client.post(
             _ENDPOINT,
-            headers={
-                "Authorization": f"Bearer {self._api_key}",
-                "Content-Type": "application/json",
-            },
             json={
+                "provider": {"order": ["prime-intellect"]},
                 "model": model,
                 "input_audio": {"data": audio_b64, "format": "wav"},
                 **({"language": self._language} if self._language else {}),
             },
-            timeout=30.0,
         )
         resp.raise_for_status()
         return (resp.json().get("text") or "").strip()
