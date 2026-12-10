@@ -1,0 +1,76 @@
+{
+  "name": "Bip",
+  "canvas": [
+    512,
+    512
+  ],
+  "pngScale": 2,
+  "drawOrder": [
+    "base",
+    "eyes",
+    "mouth"
+  ],
+  "mouthCenter": {
+    "x": 256,
+    "y": 326,
+    "scale": 0.92
+  },
+  "mouths": {
+    "X": {
+      "svg": "svg/mouth_X.svg",
+      "png": "png/mouth_X.png",
+      "use": "rest / silence"
+    },
+    "A": {
+      "svg": "svg/mouth_A.svg",
+      "png": "png/mouth_A.png",
+      "use": "closed lips: M, B, P"
+    },
+    "B": {
+      "svg": "svg/mouth_B.svg",
+      "png": "png/mouth_B.png",
+      "use": "teeth together: S, T, K, EE"
+    },
+    "C": {
+      "svg": "svg/mouth_C.svg",
+      "png": "png/mouth_C.png",
+      "use": "open: EH, AE"
+    },
+    "D": {
+      "svg": "svg/mouth_D.svg",
+      "png": "png/mouth_D.png",
+      "use": "wide open: AA"
+    },
+    "E": {
+      "svg": "svg/mouth_E.svg",
+      "png": "png/mouth_E.png",
+      "use": "rounded: AO, ER"
+    },
+    "F": {
+      "svg": "svg/mouth_F.svg",
+      "png": "png/mouth_F.png",
+      "use": "puckered: OO, W"
+    },
+    "G": {
+      "svg": "svg/mouth_G.svg",
+      "png": "png/mouth_G.png",
+      "use": "teeth on lip: F, V"
+    },
+    "H": {
+      "svg": "svg/mouth_H.svg",
+      "png": "png/mouth_H.png",
+      "use": "tongue up: L"
+    },
+    "smile": {
+      "svg": "svg/mouth_smile.svg",
+      "png": "png/mouth_smile.png",
+      "use": "happy idle (not speech)"
+    }
+  },
+  "eyes": [
+    "open",
+    "closed",
+    "happy",
+    "think"
+  ]
+}

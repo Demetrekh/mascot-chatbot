@@ -50,5 +50,7 @@ async def health():
     return {"status": "ok"}
 
 
+# Mascot sprites (PNG/SVG/rig.json) served at /mascots/<name>/...
+app.mount("/mascots", StaticFiles(directory="mascots"), name="mascots")
 # Mounted last so API routes take priority; "/" serves frontend/index.html.
 app.mount("/", StaticFiles(directory="frontend", html=True), name="frontend")

@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 # and autoGainControl, so raw room tone is largely gone by the time audio
 # arrives here.  A low threshold catches only near-silence; a higher one
 # (the old default of 80) interfered with browser-filtered quiet speech.
-DEFAULT_GATE_RMS = 40
+DEFAULT_GATE_RMS = 350
 
 
 def rms(pcm: bytes) -> float:
@@ -78,7 +78,7 @@ def warm_up_noise_reduction() -> None:
 # ── Minimum utterance filter ────────────────────────────────────────────
 
 # Minimum duration of "loud enough" audio to consider an utterance real speech.
-MIN_SPEECH_MS = 200
+MIN_SPEECH_MS = 500
 # Fraction of chunks that must be above the gate threshold.
 MIN_ACTIVE_RATIO = 0.15
 # Chunk size for the activity scan (matches the browser's 32 ms frames).

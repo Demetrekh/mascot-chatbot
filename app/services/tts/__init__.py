@@ -38,6 +38,9 @@ def get_tts() -> TTS:
             if key is None:
                 raise ValueError("CARTESIA_API_KEY is required when TTS_PROVIDER=cartesia")
 
+            if not cfg.cartesia_voice:
+                raise ValueError("TTS_CARTESIA_VOICE is required when TTS_PROVIDER=cartesia")
+
             return CartesiaTTS(
                 api_key=key.get_secret_value(),
                 model=cfg.cartesia_model,

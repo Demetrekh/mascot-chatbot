@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><defs><linearGradient id="bip-shell" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f7ff"/><stop offset="1" stop-color="#b9c4e8"/></linearGradient></defs>
+<path d="M150,512 Q156,430 256,430 Q356,430 362,512 Z" fill="#8f9bd0"/>
+<rect x="226" y="408" width="60" height="40" rx="12" fill="#5b6699"/>
+<line x1="256" y1="110" x2="256" y2="60" stroke="#5b6699" stroke-width="12" stroke-linecap="round"/>
+<circle cx="256" cy="50" r="24" fill="#ff7a59"/><circle cx="248" cy="42" r="7" fill="#ffd0c2"/>
+<rect x="52" y="215" width="52" height="100" rx="24" fill="#6c78b8"/><rect x="408" y="215" width="52" height="100" rx="24" fill="#6c78b8"/>
+<rect x="82" y="100" width="348" height="324" rx="110" fill="url(#bip-shell)" stroke="#5b6699" stroke-width="8"/>
+<rect x="122" y="150" width="268" height="232" rx="72" fill="#17203d"/>
+<path d="M150,196 Q168,168 214,166" fill="none" stroke="#fff" stroke-opacity=".18" stroke-width="12" stroke-linecap="round"/></svg>

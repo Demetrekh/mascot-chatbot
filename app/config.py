@@ -70,10 +70,10 @@ class TTSSettings(BaseModel):
 
     cartesia_model: str = "sonic-3"
     cartesia_voice: str = ""
-    cartesia_language: str = "ka"
+    cartesia_language: str = ""
 
     deepgram_model: str = (
-        "aura-2-thalia-en"  # TTS_DEEPGRAM_MODEL (voice + language, e.g. aura-2-apollo-en)
+        "aura-2-aurora-en"  # TTS_DEEPGRAM_MODEL (voice + language, e.g. aura-2-apollo-en)
     )
 
 
@@ -97,11 +97,14 @@ class OpenRouterSettings(BaseModel):
 
 
 class QdrantSettings(BaseModel):
-    host: str = "localhost"  # QDRANT_HOST
+    url: str = "localhost"  # QDRANT_HOST
     api_key: SecretStr | None = None  # QDRANT_API_KEY (not needed for local Qdrant)
     collection: str = "aimascot_gemini_embedding_2"
-    top_k: int = 5
+    top_k: int = 3
     embedding_model: str = "google/gemini-embedding-2"
+
+class GeminiSettings(BaseModel):
+    api_key: SecretStr | None = None  # GOOGLE_API_KEY
 
 
 class Settings(BaseSettings):
@@ -129,5 +132,6 @@ class Settings(BaseSettings):
     openrouter: OpenRouterSettings = Field(default_factory=OpenRouterSettings)
     qdrant: QdrantSettings = Field(default_factory=QdrantSettings)
     cartesia: CartesiaSettings = Field(default_factory=CartesiaSettings)
+    gemini: GeminiSettings = Field(default_factory=GeminiSettings)
 
 settings = Settings()

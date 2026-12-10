@@ -1,7 +1,7 @@
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from functools import lru_cache
 from typing import Any
@@ -10,12 +10,15 @@ from langchain.agents import create_agent
 from langchain_core.messages import AIMessageChunk, RemoveMessage
 from langchain_openrouter import ChatOpenRouter
 from langgraph.checkpoint.memory import InMemorySaver
+from qdrant_client import AsyncQdrantClient
+from app.services.rag.retriever import retrieve
 
 from app.config import LLMProvider, LLMSettings, OpenRouterSettings, settings
 from app.services.llm.echo import EchoAgent
 from app.services.llm.emotion import Emotion
 
 logger = logging.getLogger(__name__)
+_qdrant: AsyncQdrantClient | None = None
 
 SYSTEM_PROMPT = f"""You are a friendly mascot talking with a person by voice.
 
@@ -26,6 +29,8 @@ Rules:
   another language. Keep the emotion tag in English exactly as listed.
 - Your reply is spoken aloud. Keep it short (1-3 sentences) and conversational.
 - No markdown, lists, emojis, code or URLs.
+- If relevant knowledge is provided with the user's message, use it to answer accurately.
+  If the knowledge doesn't help, ignore it and answer naturally.
 """
 
 
@@ -101,11 +106,54 @@ async def warm_up(agent: Any) -> None:
     logger.info("warm-up: LLM ready in %.0f ms", (time.perf_counter() - t0) * 1000)
 
 
-async def stream_reply(agent: Any, text: str, thread_id: str) -> AsyncIterator[str]:
-    """Stream the reply text token by token. Only text from the model node is yielded
-    (not tool-call arguments or tool output)."""
+def get_qdrant() -> AsyncQdrantClient:
+    global _qdrant
+    if _qdrant is None:
+        _qdrant = AsyncQdrantClient(
+            url=settings.qdrant.url,
+            api_key=settings.qdrant.api_key.get_secret_value() if settings.qdrant.api_key else None,
+        )
+    assert _qdrant is not None
+    return _qdrant
+
+
+def _needs_rag(text: str) -> bool:
+    words = text.strip().split()
+    if len(words) <= 2:
+        return False
+    lower = text.lower().strip().rstrip("!?.")
+    skip = {
+        "hello", "hi", "hey", "thanks", "thank you", "ok", "okay", "yes", "no",
+        "bye", "goodbye", "good", "great", "sure", "yeah", "yep", "nope",
+        "all right", "alright", "got it", "understood", "cool", "nice",
+    }
+    return lower not in skip
+
+
+async def stream_reply(agent: Any, text: str, thread_id: str) -> AsyncGenerator[str, None]:
+    # RAG: retrieve relevant context (skipped for greetings / short acks)
+    context_parts = []
+    if _needs_rag(text):
+        try:
+            chunks = await retrieve(
+                query=text,
+                client=get_qdrant(),
+                api_key=settings.gemini.api_key.get_secret_value(),
+                collection=settings.qdrant.collection,
+                top_k=settings.qdrant.top_k,
+            )
+            for c in chunks:
+                context_parts.append(f"[{c['title']}] {c['content']}")
+        except Exception:
+            logger.warning("RAG retrieval failed, continuing without context", exc_info=True)
+
+    user_msg = text
+    logger.info("RAG context: %d chunks", len(context_parts))
+    if context_parts:
+        user_msg = "Relevant knowledge:\n" + "\n".join(context_parts) + "\n\nUser: " + text
+
     async for chunk, meta in agent.astream(
-        {"messages": [{"role": "user", "content": text}]},
+        {"messages": [{"role": "user", "content": user_msg}]},
         config=_config(thread_id),
         stream_mode="messages",
     ):
