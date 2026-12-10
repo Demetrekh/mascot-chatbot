@@ -12,6 +12,7 @@ from app.routers import talk
 from app.services.llm import get_agent, stream_reply
 from app.services.speaker import get_speaker_encoder
 from app.services.stt import get_stt
+from app.services.tools.retriever import check_rag
 from app.services.turn import get_turn_detector
 
 setup_logging()
@@ -82,7 +83,10 @@ async def lifespan(_: FastAPI):
     agent = get_agent()
     detector = get_turn_detector()
     await asyncio.to_thread(get_speaker_encoder)  # SPEAKER_LOCK: download/load the voice model
-    await warm_up(stt, agent, detector)
+    checks = [warm_up(stt, agent, detector)]
+    if settings.llm.provider != LLMProvider.ECHO:  # echo mode has no tools
+        checks.append(check_rag())
+    await asyncio.gather(*checks)
     log_event(logger, "APP", f"ready · {setup_summary()}", f"{time.perf_counter() - started:.1f} s")
     watchdog = asyncio.create_task(watch_event_loop())
     yield

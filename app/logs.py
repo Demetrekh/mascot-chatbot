@@ -1,4 +1,4 @@
-"""Console logs: one line per event, with a colored stage (HEARD, SEARCH, REPLY, ...) and the
+"""Console logs: one line per event, with a colored stage (HEARD, APP.RAG, REPLY, ...) and the
 connection it belongs to:
 
     14:32:18.911  🎤 HEARD    #a3f2  "what are your opening hours"     2.8 s audio · STT 0.41 s
@@ -34,7 +34,7 @@ STAGES = {
     "STT": ("📝", BLUE),
     "PAUSE": ("⏳", MAGENTA),  # is the sentence complete? (turn detection, hold + merge)
     "LLM": ("🧠", GREEN),
-    "SEARCH": ("🔎", CYAN),
+    "APP.RAG": ("📚", CYAN),  # document search: startup check and each search
     "REPLY": ("🤖", GREEN),
     "STOP": ("✋", YELLOW),
     "TURN": ("🏁", WHITE),  # where the time of one turn went
@@ -47,7 +47,7 @@ _LOGGER_STAGES = (
     ("app.services.turn", "PAUSE"),
     ("app.services.speaker", "VOICE"),
     ("app.services.llm", "LLM"),
-    ("app.services.tools", "SEARCH"),
+    ("app.services.tools", "APP.RAG"),
     ("app.routers.talk", "REPLY"),
     ("app", "APP"),
     ("uvicorn", "SERVER"),

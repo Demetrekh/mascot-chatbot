@@ -46,7 +46,7 @@ class DataRetriever(BaseTool):
         try:
             found = await asyncio.wait_for(self._search(query), self.timeout_s)
             note = f"{len(found)} docs · {time.perf_counter() - started:.2f} s"
-            log_event(logger, "SEARCH", quote(query), note)
+            log_event(logger, "APP.RAG", f"search {quote(query)}", note)
             return found
         except TimeoutError:
             logger.error("document search failed: no answer within %.1f s", self.timeout_s)
@@ -71,3 +71,34 @@ class DataRetriever(BaseTool):
             {"title": p.payload.get("title"), "content": p.payload.get("content")}
             for p in search_result.points
         ]
+
+
+STARTUP_CHECK_TIMEOUT_S = 5.0
+
+
+async def check_rag() -> None:
+    """Log at startup whether document search can work. Never fails: the app runs without it."""
+    if settings.gemini.api_key is None:
+        logger.warning("document search won't work: GEMINI_API_KEY is not set")
+        return
+    tool, name = DataRetriever(), settings.qdrant.collection
+    started = time.perf_counter()
+    try:
+        info = await asyncio.wait_for(qdrant_client.get_collection(name), STARTUP_CHECK_TIMEOUT_S)
+    except Exception as exc:
+        reason = type(exc).__name__
+        logger.warning("document search won't work: can't open collection %s (%s)", name, reason)
+        logger.debug("collection check failed", exc_info=True)
+        return
+    size = getattr(info.config.params.vectors, "size", None)  # None: named vectors
+    if size != tool.dimensions:
+        logger.warning(
+            "document search won't work: collection %s has vector size %s, we search with %d",
+            name,
+            size or "unknown (named vectors)",
+            tool.dimensions,
+        )
+        return
+    message = f"ready · {name} · {info.points_count} chunks · top {tool.top_k}"
+    note = f"{tool.embeddings_model} · {time.perf_counter() - started:.2f} s"
+    log_event(logger, "APP.RAG", message, note)
